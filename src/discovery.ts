@@ -594,15 +594,10 @@ export function discoverMachineProjects(options: {
 
   const projects: ProjectState[] = [];
 
-  const reposPerPort = new Map<number, number>();
-  for (const repo of repoByPath.values()) {
-    if (repo.envPorts.primaryPort) {
-      reposPerPort.set(
-        repo.envPorts.primaryPort,
-        (reposPerPort.get(repo.envPorts.primaryPort) ?? 0) + 1,
-      );
-    }
-  }
+  const repoNamesLower = new Set([...repoByPath.values()].map((r) => r.name.toLowerCase()));
+  const hostAliasesLower = new Set(
+    [...repoByPath.values()].flatMap((r) => (r.envPorts.hostAlias ? [r.envPorts.hostAlias] : [])),
+  );
 
   for (const repo of repoByPath.values()) {
     const repoAliases = new Map<string, AliasEntry>();
@@ -612,9 +607,10 @@ export function discoverMachineProjects(options: {
       if (a.name === repo.name.toLowerCase()) repoAliases.set(a.name, a);
       if (repo.envPorts.hostAlias && a.name === repo.envPorts.hostAlias) repoAliases.set(a.name, a);
       if (repo.envPorts.primaryPort && a.port === repo.envPorts.primaryPort) {
-        const uniquePort = reposPerPort.get(a.port) === 1;
+        const isGenericShortAlias =
+          !repoNamesLower.has(a.name) && !hostAliasesLower.has(a.name);
         if (
-          uniquePort ||
+          isGenericShortAlias ||
           a.name.startsWith(repo.name.toLowerCase()) ||
           (repo.envPorts.hostAlias && a.name.startsWith(repo.envPorts.hostAlias))
         ) {
