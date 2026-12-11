@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { applyAliasRename } from "./config.ts";
 import {
   buildUrls,
   hasHttpClientProject,
@@ -109,5 +110,50 @@ EMPTY= # {optional string}
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+
+  test("renaming a project alias replaces prior aliases for that project without clobbering unrelated aliases on the same port", () => {
+    const initial = [
+      {
+        name: "pandemic-s0",
+        port: 14_240,
+        projectPath: "/Users/stefan/code/boardgame-pandemic-legacy-season-0",
+      },
+      { name: "boardgame-pandemic-legacy-season-0", port: 14_240 },
+      { name: "the-final-health-app", port: 6000 },
+      { name: "vitals", port: 6000 },
+    ];
+
+    const renamed = applyAliasRename(initial, {
+      oldName: "pandemic-s0",
+      newName: "pl0",
+      port: 14_240,
+      projectName: "boardgame-pandemic-legacy-season-0",
+    });
+
+    expect(renamed.entry).toEqual({
+      name: "pl0",
+      port: 14_240,
+      projectName: "boardgame-pandemic-legacy-season-0",
+      projectPath: "/Users/stefan/code/boardgame-pandemic-legacy-season-0",
+    });
+    expect(renamed.aliases.filter((a) => a.port === 14_240)).toEqual([renamed.entry]);
+
+    const vitalsRenamed = applyAliasRename(renamed.aliases, {
+      oldName: "vitals",
+      newName: "my-vitals",
+      port: 6000,
+      projectName: "vitals",
+    });
+
+    expect(vitalsRenamed.aliases.find((a) => a.name === "the-final-health-app")).toEqual({
+      name: "the-final-health-app",
+      port: 6000,
+    });
+    expect(vitalsRenamed.aliases.find((a) => a.name === "my-vitals")).toEqual({
+      name: "my-vitals",
+      port: 6000,
+      projectName: "vitals",
+    });
   });
 });

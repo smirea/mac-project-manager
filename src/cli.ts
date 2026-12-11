@@ -6,6 +6,7 @@ import { hideBin } from "yargs/helpers";
 import { nextAvailablePort, reloadCaddy } from "./caddy.ts";
 import { MpmClient } from "./client.ts";
 import {
+  applyAliasRename,
   DEFAULT_DAEMON_PORT,
   loadAliases,
   loadConfig,
@@ -479,6 +480,10 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
                 .positional("old", { type: "string", demandOption: true })
                 .positional("new", { type: "string", demandOption: true })
                 .option("port", { type: "number", describe: "Optional new port number" })
+                .option("project-name", {
+                  type: "string",
+                  describe: "Bind renamed alias to a project name across machines",
+                })
                 .option("machine", { alias: "m", type: "string", default: "all" }),
             async (args) => {
               const newName = validateAliasName(args.new);
@@ -495,6 +500,13 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
               const client = secrets.MPM_API_TOKEN
                 ? new MpmClient(config, secrets.MPM_API_TOKEN)
                 : undefined;
+              const localPrev = oldName
+                ? loadAliases().find((a) => a.name === oldName)
+                : undefined;
+              const resolvedProjectName =
+                args.projectName ??
+                localPrev?.projectName ??
+                (localPrev?.projectPath ? path.basename(localPrev.projectPath) : undefined);
               const machines =
                 args.machine === "all"
                   ? config.machines
@@ -504,34 +516,34 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
 
               for (const machine of machines) {
                 if (machine.name === config.machineName) {
-                  const existing = loadAliases();
-                  const prev = oldName ? existing.find((a) => a.name === oldName) : undefined;
-                  const port = explicitPort ?? prev?.port;
-                  if (!port) {
-                    console.error(`[${machine.name}] skipped (alias "${oldName}" not found)`);
-                    continue;
+                  try {
+                    const result = applyAliasRename(loadAliases(), {
+                      oldName,
+                      newName,
+                      port: explicitPort,
+                      projectName: resolvedProjectName,
+                    });
+                    saveAliases(result.aliases);
+                    const reloaded = await reloadCaddy(
+                      config,
+                      result.aliases,
+                      Boolean(secrets.CLOUDFLARE_API_TOKEN),
+                    );
+                    console.log(
+                      `[${machine.name}] ${oldName ?? `:${result.entry.port}`} -> ${result.entry.name} (:${result.entry.port})${reloaded.reloaded ? " (caddy reloaded)" : ""}`,
+                    );
+                  } catch (error) {
+                    console.error(
+                      `[${machine.name}] skipped (${error instanceof Error ? error.message : String(error)})`,
+                    );
                   }
-                  const filtered = existing.filter((a) => a.name !== newName && a.name !== oldName);
-                  filtered.push({
-                    name: newName,
-                    port,
-                    ...(prev?.projectPath ? { projectPath: prev.projectPath } : {}),
-                  });
-                  saveAliases(filtered);
-                  const reloaded = await reloadCaddy(
-                    config,
-                    filtered,
-                    Boolean(secrets.CLOUDFLARE_API_TOKEN),
-                  );
-                  console.log(
-                    `[${machine.name}] ${oldName ?? `:${port}`} -> ${newName} (:${port})${reloaded.reloaded ? " (caddy reloaded)" : ""}`,
-                  );
                 } else if (client) {
                   try {
                     const res = await client.renameAlias(machine, {
                       oldName,
                       newName,
-                      port: explicitPort,
+                      port: explicitPort ?? localPrev?.port,
+                      projectName: resolvedProjectName,
                     });
                     console.log(
                       `[${machine.name}] ${oldName ?? `:${res.alias.port}`} -> ${res.alias.name} (:${res.alias.port})${res.caddy?.reloaded ? " (caddy reloaded)" : ""}`,

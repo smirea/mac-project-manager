@@ -18,6 +18,7 @@ export interface MpmConfig {
 export interface AliasEntry {
   name: string;
   port: number;
+  projectName?: string;
   projectPath?: string;
 }
 

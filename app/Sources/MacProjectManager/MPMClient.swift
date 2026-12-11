@@ -241,6 +241,7 @@ actor MPMClient {
         oldName: String?,
         newName: String,
         port: Int,
+        projectName: String? = nil,
         projectPath: String? = nil
     ) async throws {
         let token = try loadToken()
@@ -258,10 +259,17 @@ actor MPMClient {
             let oldName: String?
             let newName: String
             let port: Int
+            let projectName: String?
             let projectPath: String?
         }
         request.httpBody = try JSONEncoder().encode(
-            RenamePayload(oldName: oldName, newName: newName, port: port, projectPath: projectPath)
+            RenamePayload(
+                oldName: oldName,
+                newName: newName,
+                port: port,
+                projectName: projectName,
+                projectPath: projectPath
+            )
         )
 
         let (data, response) = try await URLSession.shared.data(for: request)

@@ -13,9 +13,10 @@ struct RenameEditorState: Equatable {
     let oldName: String?
     var newName: String
     var portText: String
+    let projectName: String?
     let projectPath: String?
     let allowPortEdit: Bool
-    var syncAllMachines: Bool
+    let syncAllMachines: Bool
 }
 
 @MainActor
@@ -216,9 +217,10 @@ final class ManagerStore: ObservableObject {
         key: String,
         oldName: String?,
         port: Int,
+        projectName: String? = nil,
         projectPath: String? = nil,
         allowPortEdit: Bool = false,
-        syncAllDefault: Bool = false
+        syncAllMachines: Bool = true
     ) {
         if renameEditor?.key == key {
             renameEditor = nil
@@ -229,9 +231,10 @@ final class ManagerStore: ObservableObject {
             oldName: oldName,
             newName: oldName ?? "",
             portText: String(port),
+            projectName: projectName,
             projectPath: projectPath,
             allowPortEdit: allowPortEdit,
-            syncAllMachines: syncAllDefault
+            syncAllMachines: syncAllMachines
         )
     }
 
@@ -254,13 +257,27 @@ final class ManagerStore: ObservableObject {
 
         for targetMachine in targets {
             do {
+                let isOriginMachine = targetMachine.name == machine.name
+                let peerProject: ProjectState? = if !isOriginMachine, let projectName = editor.projectName {
+                    snapshots
+                        .first(where: { $0.config.name == targetMachine.name })?
+                        .state?
+                        .projects
+                        .first(where: { $0.name.caseInsensitiveCompare(projectName) == .orderedSame })
+                } else {
+                    nil
+                }
+                let targetOldName = isOriginMachine ? editor.oldName : (peerProject?.aliases.first ?? editor.oldName)
+                let targetPort = (isOriginMachine || editor.allowPortEdit) ? port : (peerProject?.primaryPort ?? port)
+                let targetPath = isOriginMachine ? editor.projectPath : peerProject?.path
                 try await client.renameAlias(
                     machine: targetMachine,
                     localMachineName: config.machineName,
-                    oldName: editor.oldName,
+                    oldName: targetOldName,
                     newName: trimmedName,
-                    port: port,
-                    projectPath: editor.projectPath
+                    port: targetPort,
+                    projectName: editor.projectName,
+                    projectPath: targetPath
                 )
                 succeeded.append(targetMachine.name)
             } catch {

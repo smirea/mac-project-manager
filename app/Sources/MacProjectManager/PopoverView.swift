@@ -1,6 +1,12 @@
 import AppKit
 import SwiftUI
 
+private func activeURLColor(for colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark
+        ? Color(red: 0.56, green: 0.86, blue: 1.0)
+        : Color(red: 0.0, green: 0.38, blue: 0.78)
+}
+
 struct PopoverView: View {
     @ObservedObject var store: ManagerStore
     @State private var newAliasName = ""
@@ -162,7 +168,8 @@ struct PopoverView: View {
             Divider()
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
+                // Regular VStack avoids LazyVStack view recycling when items move between Running and Projects.
+                VStack(alignment: .leading, spacing: 6) {
                     if let snap = store.currentSnapshot, !snap.reachable {
                         VStack(spacing: 6) {
                             Image(systemName: "wifi.slash")
@@ -200,7 +207,7 @@ struct PopoverView: View {
                         } else {
                             if !running.isEmpty {
                                 SectionLabel(title: "Running", count: running.count)
-                                ForEach(running) { item in
+                                ForEach(running, id: \.id) { item in
                                     ProjectCardRow(item: item, store: store)
                                 }
                             }
@@ -208,7 +215,7 @@ struct PopoverView: View {
                             if !starredStopped.isEmpty {
                                 SectionLabel(title: "Starred", count: starredStopped.count)
                                     .padding(.top, running.isEmpty ? 0 : 8)
-                                ForEach(starredStopped) { item in
+                                ForEach(starredStopped, id: \.id) { item in
                                     ProjectCardRow(item: item, store: store)
                                 }
                             }
@@ -216,7 +223,7 @@ struct PopoverView: View {
                             if !otherStopped.isEmpty {
                                 SectionLabel(title: "Projects", count: otherStopped.count)
                                     .padding(.top, (running.isEmpty && starredStopped.isEmpty) ? 0 : 8)
-                                ForEach(otherStopped) { item in
+                                ForEach(otherStopped, id: \.id) { item in
                                     ProjectCardRow(item: item, store: store)
                                 }
                             }
@@ -273,7 +280,7 @@ struct PopoverView: View {
             Divider()
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     if let snap = store.currentSnapshot {
                         HStack {
                             Text(snap.isLocal ? "\(snap.config.name) (local)" : snap.config.name)
@@ -394,6 +401,92 @@ private struct SectionLabel: View {
     }
 }
 
+private struct FocusableTextField: NSViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+    let focusToken: String
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.placeholderString = placeholder
+        field.stringValue = text
+        field.bezelStyle = .roundedBezel
+        field.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.focusRingType = .default
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        if context.coordinator.lastFocusedToken != focusToken {
+            context.coordinator.focusIfReady(nsView, token: focusToken)
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: FocusableTextField
+        var lastFocusedToken: String?
+
+        init(parent: FocusableTextField) {
+            self.parent = parent
+        }
+
+        func focusIfReady(_ field: NSTextField, token: String, attemptsRemaining: Int = 8) {
+            guard lastFocusedToken != token else { return }
+            if let window = field.window {
+                lastFocusedToken = token
+                DispatchQueue.main.async { [weak field, weak window] in
+                    guard let field, let window else { return }
+                    NSApp.activate(ignoringOtherApps: true)
+                    window.makeKey()
+                    window.makeFirstResponder(field)
+                    field.currentEditor()?.selectAll(nil)
+                }
+            } else if attemptsRemaining > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self, weak field] in
+                    guard let self, let field else { return }
+                    self.focusIfReady(field, token: token, attemptsRemaining: attemptsRemaining - 1)
+                }
+            }
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            if parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                parent.onSubmit()
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                parent.onCancel()
+                return true
+            }
+            return false
+        }
+    }
+}
+
 private struct InlineRenameBar: View {
     let machine: MachineConfig
     @ObservedObject var store: ManagerStore
@@ -401,18 +494,21 @@ private struct InlineRenameBar: View {
     var body: some View {
         if let editor = store.renameEditor {
             HStack(spacing: 6) {
-                TextField(
-                    "alias for :\(editor.portText)",
+                FocusableTextField(
+                    placeholder: "alias for :\(editor.portText)",
                     text: Binding(
                         get: { store.renameEditor?.newName ?? "" },
                         set: { store.renameEditor?.newName = $0 }
-                    )
+                    ),
+                    focusToken: editor.key,
+                    onSubmit: {
+                        Task { await store.commitRename(machine: machine) }
+                    },
+                    onCancel: {
+                        store.renameEditor = nil
+                    }
                 )
-                .textFieldStyle(.roundedBorder)
-                .font(.caption)
-                .onSubmit {
-                    Task { await store.commitRename(machine: machine) }
-                }
+                .frame(height: 22)
 
                 if editor.allowPortEdit {
                     TextField(
@@ -430,16 +526,6 @@ private struct InlineRenameBar: View {
                     }
                 }
 
-                Toggle(
-                    "All Macs",
-                    isOn: Binding(
-                        get: { store.renameEditor?.syncAllMachines ?? false },
-                        set: { store.renameEditor?.syncAllMachines = $0 }
-                    )
-                )
-                .toggleStyle(.checkbox)
-                .font(.caption2)
-
                 Button("Save") {
                     Task { await store.commitRename(machine: machine) }
                 }
@@ -454,7 +540,66 @@ private struct InlineRenameBar: View {
                 }
                 .buttonStyle(.borderless)
             }
-            .padding(.top, 3)
+            .padding(.top, 4)
+            .onExitCommand { store.renameEditor = nil }
+        }
+    }
+}
+
+private struct ClickableURLView: View {
+    let urlString: String
+    let isRunning: Bool
+    let fontSize: CGFloat
+    let onOpen: () -> Void
+    let onCopy: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var displayHost: String {
+        urlString.replacingOccurrences(of: "https://", with: "")
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if isRunning {
+                Button(action: onOpen) {
+                    Text(displayHost)
+                        .font(.system(size: fontSize, weight: .medium))
+                        .foregroundStyle(activeURLColor(for: colorScheme))
+                        .underline(isHovering)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovering = $0 }
+                .pointingHandCursor()
+            } else {
+                Text(displayHost)
+                    .font(.system(size: fontSize))
+                    .foregroundStyle(Color.primary.opacity(0.65))
+                    .lineLimit(1)
+                    .help("Server is stopped — click Play to start it")
+            }
+
+            Button(action: onCopy) {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Copy \(urlString)")
+        }
+    }
+}
+
+private extension View {
+    func pointingHandCursor() -> some View {
+        onHover { inside in
+            if inside {
+                NSCursor.pointingHand.push()
+            } else {
+                NSCursor.pop()
+            }
         }
     }
 }
@@ -482,7 +627,6 @@ private struct ProjectCardRow: View {
             TargetRowContent(
                 machine: item.machine,
                 target: project.asServerTarget,
-                hasRunningWorktrees: !runningWorktrees.isEmpty,
                 store: store
             )
 
@@ -550,7 +694,6 @@ private struct ProjectCardRow: View {
 private struct TargetRowContent: View {
     let machine: MachineConfig
     let target: ServerTarget
-    let hasRunningWorktrees: Bool
     @ObservedObject var store: ManagerStore
 
     private var isBusy: Bool {
@@ -571,6 +714,16 @@ private struct TargetRowContent: View {
         store.isStarred(target.name)
     }
 
+    private var portLabel: String? {
+        if !target.ports.isEmpty {
+            return ":\(target.ports.map(String.init).joined(separator: ","))"
+        }
+        if let port = target.configuredPort {
+            return ":\(String(port))"
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 7) {
@@ -588,73 +741,20 @@ private struct TargetRowContent: View {
                     .fill(statusColor)
                     .frame(width: 7, height: 7)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(target.name)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(target.running || !hasRunningWorktrees ? .primary : .secondary)
-                            .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(target.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
 
-                        if !target.ports.isEmpty {
-                            Text(":\(target.ports.map(String.init).joined(separator: ","))")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        } else if let port = target.configuredPort {
-                            Text(":\(String(port))")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-
-                        if !target.running && hasRunningWorktrees {
-                            Text("main stopped")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 0.5)
-                                .background(Color.primary.opacity(0.07))
-                                .clipShape(Capsule())
-                        }
-
-                        if target.running && !target.managed {
-                            Text("ext")
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.orange)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 0.5)
-                                .background(Color.orange.opacity(0.14))
-                                .clipShape(Capsule())
-                                .help("Started outside MPM; click Restart to manage and capture live logs")
-                        }
-                    }
-
-                    if let primaryUrl = target.primaryUrl {
-                        let displayHost = primaryUrl.replacingOccurrences(of: "https://", with: "")
-                        HStack(spacing: 4) {
-                            if target.running {
-                                Button(displayHost) {
-                                    store.openURL(primaryUrl)
-                                }
-                                .buttonStyle(.link)
-                                .font(.system(size: 11))
-                                .lineLimit(1)
-                            } else {
-                                Text(displayHost)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                                    .help("Server is stopped — click Play to start it")
-                            }
-
-                            Button {
-                                store.copyText(primaryUrl, label: "Copied")
-                            } label: {
-                                Image(systemName: "doc.on.doc")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                            .help("Copy \(primaryUrl)")
-                        }
+                    if target.running && !target.managed {
+                        Text("ext")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 0.5)
+                            .background(Color.orange.opacity(0.14))
+                            .clipShape(Capsule())
+                            .help("Started outside MPM; click Restart to manage and capture live logs")
                     }
                 }
 
@@ -666,14 +766,15 @@ private struct TargetRowContent: View {
                 } else {
                     HStack(spacing: 4) {
                         if let port = target.primaryPort {
-                            ActionIconButton(symbol: "tag", help: "Rename / set alias for :\(String(port))") {
+                            ActionIconButton(symbol: "tag", help: "Rename alias for :\(String(port)) across all Macs") {
                                 store.beginRename(
                                     key: renameKey,
                                     oldName: target.aliases.first,
                                     port: port,
+                                    projectName: target.name,
                                     projectPath: target.path,
                                     allowPortEdit: false,
-                                    syncAllDefault: true
+                                    syncAllMachines: true
                                 )
                             }
                         }
@@ -705,6 +806,27 @@ private struct TargetRowContent: View {
                 }
             }
 
+            if target.primaryUrl != nil || portLabel != nil {
+                HStack(spacing: 6) {
+                    if let primaryUrl = target.primaryUrl {
+                        ClickableURLView(
+                            urlString: primaryUrl,
+                            isRunning: target.running,
+                            fontSize: 11,
+                            onOpen: { store.openURL(primaryUrl) },
+                            onCopy: { store.copyText(primaryUrl, label: "Copied") }
+                        )
+                    }
+                    Spacer(minLength: 8)
+                    if let portLabel {
+                        Text(portLabel)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(target.running ? Color.primary.opacity(0.70) : Color.secondary)
+                    }
+                }
+                .padding(.leading, 26)
+            }
+
             if store.renameEditor?.key == renameKey {
                 InlineRenameBar(machine: machine, store: store)
             }
@@ -725,6 +847,16 @@ private struct NestedWorktreeRow: View {
         "worktree::\(machine.name)::\(worktree.path)"
     }
 
+    private var portLabel: String? {
+        if !worktree.ports.isEmpty {
+            return ":\(worktree.ports.map(String.init).joined(separator: ","))"
+        }
+        if let port = worktree.configuredPort {
+            return ":\(String(port))"
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
@@ -732,38 +864,9 @@ private struct NestedWorktreeRow: View {
                     .font(.system(size: 10))
                     .foregroundStyle(worktree.running ? .green : .secondary)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        Text(worktree.name)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
-                        if !worktree.ports.isEmpty {
-                            Text(":\(worktree.ports.map(String.init).joined(separator: ","))")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        } else if let port = worktree.configuredPort {
-                            Text(":\(String(port))")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    if let url = worktree.primaryUrl {
-                        let displayHost = url.replacingOccurrences(of: "https://", with: "")
-                        if worktree.running {
-                            Button(displayHost) {
-                                store.openURL(url)
-                            }
-                            .buttonStyle(.link)
-                            .font(.system(size: 10.5))
-                            .lineLimit(1)
-                        } else {
-                            Text(displayHost)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
+                Text(worktree.name)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
 
                 Spacer(minLength: 4)
 
@@ -773,14 +876,15 @@ private struct NestedWorktreeRow: View {
                 } else {
                     HStack(spacing: 3) {
                         if let port = worktree.primaryPort {
-                            ActionIconButton(symbol: "tag", help: "Rename / alias port :\(String(port))") {
+                            ActionIconButton(symbol: "tag", help: "Alias port :\(String(port))") {
                                 store.beginRename(
                                     key: renameKey,
                                     oldName: worktree.aliases.first,
                                     port: port,
+                                    projectName: nil,
                                     projectPath: worktree.path,
                                     allowPortEdit: false,
-                                    syncAllDefault: false
+                                    syncAllMachines: false
                                 )
                             }
                         }
@@ -811,6 +915,27 @@ private struct NestedWorktreeRow: View {
                 }
             }
 
+            if worktree.primaryUrl != nil || portLabel != nil {
+                HStack(spacing: 6) {
+                    if let url = worktree.primaryUrl {
+                        ClickableURLView(
+                            urlString: url,
+                            isRunning: worktree.running,
+                            fontSize: 10.5,
+                            onOpen: { store.openURL(url) },
+                            onCopy: { store.copyText(url, label: "Copied") }
+                        )
+                    }
+                    Spacer(minLength: 8)
+                    if let portLabel {
+                        Text(portLabel)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(worktree.running ? Color.primary.opacity(0.70) : Color.secondary)
+                    }
+                }
+                .padding(.leading, 16)
+            }
+
             if store.renameEditor?.key == renameKey {
                 InlineRenameBar(machine: machine, store: store)
             }
@@ -830,6 +955,7 @@ private struct UnattachedPortRow: View {
     let machine: MachineConfig
     let portInfo: ListeningPort
     @ObservedObject var store: ManagerStore
+    @Environment(\.colorScheme) private var colorScheme
 
     private var renameKey: String {
         "port::\(machine.name)::\(portInfo.port)"
@@ -845,24 +971,26 @@ private struct UnattachedPortRow: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Circle().fill(Color.green).frame(width: 6, height: 6)
-                Text(":\(String(portInfo.port))")
-                    .font(.system(.caption, design: .monospaced).weight(.semibold))
-                Button(resolvedURL.replacingOccurrences(of: "https://", with: "")) {
+                Button {
                     store.openURL(resolvedURL)
+                } label: {
+                    Text(resolvedURL.replacingOccurrences(of: "https://", with: ""))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(activeURLColor(for: colorScheme))
                 }
-                .buttonStyle(.link)
-                .font(.caption)
+                .buttonStyle(.plain)
                 Spacer()
-                Text("pid \(String(portInfo.pid))")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                ActionIconButton(symbol: "tag", help: "Name / alias port :\(String(portInfo.port))") {
+                Text(":\(String(portInfo.port))")
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                ActionIconButton(symbol: "tag", help: "Alias port :\(String(portInfo.port))") {
                     store.beginRename(
                         key: renameKey,
                         oldName: portInfo.aliases?.first,
                         port: portInfo.port,
+                        projectName: nil,
                         allowPortEdit: false,
-                        syncAllDefault: false
+                        syncAllMachines: false
                     )
                 }
             }
@@ -904,19 +1032,23 @@ private struct AliasRow: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
+                    let matchedProject = store.currentSnapshot?.state?.projects.first {
+                        $0.aliases.contains(alias.name)
+                    }
                     store.beginRename(
                         key: renameKey,
                         oldName: alias.name,
                         port: alias.port,
-                        projectPath: alias.projectPath,
+                        projectName: alias.projectName ?? matchedProject?.name,
+                        projectPath: alias.projectPath ?? matchedProject?.path,
                         allowPortEdit: true,
-                        syncAllDefault: true
+                        syncAllMachines: true
                     )
                 } label: {
                     Image(systemName: "pencil")
                 }
                 .buttonStyle(.borderless)
-                .help("Rename alias or change port")
+                .help("Rename alias across all Macs")
 
                 Button {
                     store.openURL(host)

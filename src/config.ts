@@ -121,6 +121,71 @@ export function validatePort(port: number): number {
   return port;
 }
 
+export interface AliasRenameInput {
+  oldName?: string;
+  newName: string;
+  port?: number;
+  projectName?: string;
+  projectPath?: string;
+}
+
+export function applyAliasRename(
+  existing: AliasEntry[],
+  input: AliasRenameInput,
+): { aliases: AliasEntry[]; entry: AliasEntry; removed: string | null } {
+  const newName = validateAliasName(input.newName);
+  const oldName = input.oldName ? validateAliasName(input.oldName) : undefined;
+  const requestedProjectName = input.projectName?.trim() || undefined;
+  const requestedProjectKey = requestedProjectName?.toLowerCase();
+
+  const prevEntry =
+    (oldName ? existing.find((a) => a.name === oldName) : undefined) ??
+    (requestedProjectKey
+      ? existing.find((a) => a.projectName?.toLowerCase() === requestedProjectKey) ??
+        existing.find(
+          (a) =>
+            a.name === requestedProjectKey ||
+            (a.projectPath !== undefined &&
+              path.basename(a.projectPath).toLowerCase() === requestedProjectKey),
+        )
+      : undefined);
+
+  const port = validatePort(
+    input.port !== undefined ? Number(input.port) : (prevEntry?.port ?? Number.NaN),
+  );
+  const projectName = requestedProjectName ?? prevEntry?.projectName;
+  const projectKey = projectName?.toLowerCase();
+  const projectPath = input.projectPath ?? prevEntry?.projectPath;
+
+  const aliases = existing.filter((a) => {
+    if (a.name === newName || a.name === oldName) return false;
+    if (projectKey) {
+      if (a.projectName?.toLowerCase() === projectKey) return false;
+      if (a.port === port && !a.projectName) {
+        if (a.name === projectKey) return false;
+        if (a.projectPath && path.basename(a.projectPath).toLowerCase() === projectKey) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+
+  const entry: AliasEntry = {
+    name: newName,
+    port,
+    ...(projectName ? { projectName } : {}),
+    ...(projectPath ? { projectPath } : {}),
+  };
+  aliases.push(entry);
+
+  return {
+    aliases,
+    entry,
+    removed: oldName && oldName !== newName ? oldName : null,
+  };
+}
+
 export function machineBaseUrl(machine: MachineConfig, localMachineName: string): string {
   if (machine.name === localMachineName) {
     return `http://127.0.0.1:${machine.daemonPort}`;

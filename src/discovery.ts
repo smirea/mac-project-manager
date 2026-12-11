@@ -490,10 +490,17 @@ export function discoverMachineProjects(options: {
 
   const aliasesByPort = new Map<number, AliasEntry[]>();
   const aliasesByPath = new Map<string, AliasEntry[]>();
+  const aliasesByProjectName = new Map<string, AliasEntry[]>();
   for (const alias of aliases) {
     const portList = aliasesByPort.get(alias.port) ?? [];
     portList.push(alias);
     aliasesByPort.set(alias.port, portList);
+    if (alias.projectName) {
+      const key = alias.projectName.toLowerCase();
+      const nameList = aliasesByProjectName.get(key) ?? [];
+      nameList.push(alias);
+      aliasesByProjectName.set(key, nameList);
+    }
     if (alias.projectPath) {
       const normalized = safeRealpath(alias.projectPath);
       const pathList = aliasesByPath.get(normalized) ?? [];
@@ -536,6 +543,7 @@ export function discoverMachineProjects(options: {
       const command = detectStartCommand(fullPath, entry, config);
       const worktrees = discoverWorktrees(fullPath);
       const hasAlias =
+        aliasesByProjectName.has(entry.toLowerCase()) ||
         aliasesByPath.has(fullPath) ||
         (envPorts.primaryPort !== undefined && aliasesByPort.has(envPorts.primaryPort)) ||
         aliases.some((a) => a.name === entry.toLowerCase());
@@ -709,8 +717,10 @@ export function discoverMachineProjects(options: {
 
   for (const repo of repoByPath.values()) {
     const repoAliases = new Map<string, AliasEntry>();
+    for (const a of aliasesByProjectName.get(repo.name.toLowerCase()) ?? []) repoAliases.set(a.name, a);
     for (const a of aliasesByPath.get(repo.path) ?? []) repoAliases.set(a.name, a);
     for (const a of aliases) {
+      if (a.projectName && a.projectName.toLowerCase() !== repo.name.toLowerCase()) continue;
       if (a.projectPath && safeRealpath(a.projectPath) !== repo.path) continue;
       if (a.name === repo.name.toLowerCase()) repoAliases.set(a.name, a);
       if (repo.envPorts.hostAlias && a.name === repo.envPorts.hostAlias) repoAliases.set(a.name, a);
@@ -740,6 +750,7 @@ export function discoverMachineProjects(options: {
         for (const a of aliasesByPath.get(wt.path) ?? []) wtAliases.set(a.name, a);
         for (const port of wtPorts) {
           for (const a of aliasesByPort.get(port) ?? []) {
+            if (a.projectName) continue;
             if (!a.projectPath || safeRealpath(a.projectPath) === wt.path) {
               wtAliases.set(a.name, a);
             }

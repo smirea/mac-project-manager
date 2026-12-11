@@ -20,6 +20,7 @@ struct AliasEntry: Codable, Identifiable, Hashable, Sendable {
     var id: String { name }
     let name: String
     let port: Int
+    let projectName: String?
     let projectPath: String?
 }
 
