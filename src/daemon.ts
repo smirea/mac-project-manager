@@ -61,7 +61,7 @@ export async function runDaemon(): Promise<void> {
       // Caddy on_demand_tls ask endpoint: only allow leaf certs for single-label *.localhost hosts.
       if (url.pathname === "/internal/caddy-ask" && req.method === "GET") {
         const domain = url.searchParams.get("domain")?.toLowerCase() ?? "";
-        if (/^[a-z0-9-]+\.localhost$/.test(domain)) {
+        if (/^(?:_mpm|[a-z0-9-]+)\.localhost$/.test(domain)) {
           return new Response("ok", { status: 200 });
         }
         return new Response("denied", { status: 403 });
