@@ -15,6 +15,7 @@ import {
   CADDY_BIN_PATH,
   CADDY_LAUNCHD_LABEL,
   CADDYFILE_PATH,
+  CONFIG_PATH,
   DAEMON_LAUNCHD_LABEL,
   DATA_DIR,
   DEFAULT_DAEMON_PORT,
@@ -174,16 +175,25 @@ function writeServiceWrappers(): { caddyRunner: string; daemonRunner: string } {
 function reloadLaunchAgent(label: string, plistPath: string): void {
   const uid = process.getuid?.() ?? 501;
   const domainTarget = `gui/${uid}`;
-  Bun.spawnSync(["/bin/launchctl", "bootout", `${domainTarget}/${label}`], {
+  const serviceTarget = `${domainTarget}/${label}`;
+  Bun.spawnSync(["/bin/launchctl", "bootout", serviceTarget], {
     stdout: "ignore",
     stderr: "ignore",
   });
+  // launchctl bootout tears down asynchronously; wait briefly until the job is gone before bootstrapping.
+  for (let i = 0; i < 20; i++) {
+    const probe = Bun.spawnSync(["/bin/launchctl", "print", serviceTarget], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    if (probe.exitCode !== 0) break;
+    Bun.sleepSync(150);
+  }
   const boot = Bun.spawnSync(["/bin/launchctl", "bootstrap", domainTarget, plistPath], {
     stdout: "pipe",
     stderr: "pipe",
   });
   if (boot.exitCode !== 0) {
-    // Fallback for environments without an active GUI session (e.g. headless SSH): use load -w.
     const load = Bun.spawnSync(["/bin/launchctl", "load", "-w", plistPath], {
       stdout: "pipe",
       stderr: "pipe",
@@ -194,6 +204,10 @@ function reloadLaunchAgent(label: string, plistPath: string): void {
       );
     }
   }
+  Bun.spawnSync(["/bin/launchctl", "kickstart", "-k", serviceTarget], {
+    stdout: "ignore",
+    stderr: "ignore",
+  });
 }
 
 export function installLaunchAgents(): { caddyPlist: string; daemonPlist: string } {
@@ -275,7 +289,11 @@ export function parsePeerSpec(spec: string, baseDomain?: string): MachineConfig 
 }
 
 export async function runSetup(options: SetupOptions): Promise<void> {
+  const isFirstSetup = !existsSync(CONFIG_PATH);
   const config: MpmConfig = loadConfig();
+  if (isFirstSetup) {
+    config.machines = [];
+  }
 
   if (options.machineName) {
     config.machineName = sanitizeMachineName(options.machineName);
