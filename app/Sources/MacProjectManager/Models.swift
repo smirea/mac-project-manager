@@ -29,6 +29,8 @@ struct ListeningPort: Codable, Identifiable, Hashable, Sendable {
     let pid: Int
     let command: String
     let cwd: String?
+    let aliases: [String]?
+    let url: String?
 }
 
 struct ServerTarget: Codable, Identifiable, Hashable, Sendable {

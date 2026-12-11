@@ -177,6 +177,27 @@ export class MpmClient {
     return data;
   }
 
+  async renameAlias(
+    machine: MachineConfig,
+    options: { oldName?: string; newName: string; port?: number; projectPath?: string },
+  ): Promise<{ ok: boolean; alias: AliasEntry; caddy?: { reloaded: boolean; error?: string } }> {
+    const baseUrl = machineBaseUrl(machine, this.config.machineName);
+    const res = await fetch(`${baseUrl}/api/aliases/rename`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(options),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = (await res.json()) as {
+      ok: boolean;
+      alias: AliasEntry;
+      caddy?: { reloaded: boolean; error?: string };
+      error?: string;
+    };
+    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+    return data;
+  }
+
   async removeAlias(
     machine: MachineConfig,
     name: string,

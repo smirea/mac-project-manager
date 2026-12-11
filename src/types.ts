@@ -26,6 +26,8 @@ export interface ListeningPort {
   pid: number;
   command: string;
   cwd?: string;
+  aliases?: string[];
+  url?: string;
 }
 
 export type ServerStatus = "running" | "stopped" | "starting" | "stopping" | "crashed";

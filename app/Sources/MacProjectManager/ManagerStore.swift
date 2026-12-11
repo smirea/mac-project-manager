@@ -8,19 +8,49 @@ enum PopoverTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct RenameEditorState: Equatable {
+    let key: String
+    let oldName: String?
+    var newName: String
+    var portText: String
+    let projectPath: String?
+    let allowPortEdit: Bool
+    var syncAllMachines: Bool
+}
+
 @MainActor
 final class ManagerStore: ObservableObject {
+    private static let selectedMachineKey = "mpm.selectedMachine"
+    private static let activeTabKey = "mpm.activeTab"
+    private static let starredProjectsKey = "mpm.starredProjects"
+
     @Published var config: MpmConfig?
     @Published var snapshots: [MachineSnapshot] = []
     @Published var isRefreshing = false
     @Published var errorMessage: String?
     @Published var notice: String?
-    @Published var selectedMachine: String? // nil == All
-    @Published var activeTab: PopoverTab = .projects
+    @Published var selectedMachine: String {
+        didSet {
+            if !selectedMachine.isEmpty {
+                UserDefaults.standard.set(selectedMachine, forKey: Self.selectedMachineKey)
+            }
+        }
+    }
+    @Published var activeTab: PopoverTab {
+        didSet {
+            UserDefaults.standard.set(activeTab.rawValue, forKey: Self.activeTabKey)
+        }
+    }
+    @Published var starredProjects: Set<String> {
+        didSet {
+            UserDefaults.standard.set(Array(starredProjects).sorted(), forKey: Self.starredProjectsKey)
+        }
+    }
     @Published var searchText = ""
     @Published var runningOnly = false
     @Published var busyKeys: Set<String> = []
     @Published var expandedWorktrees: Set<String> = []
+    @Published var renameEditor: RenameEditorState?
     @Published var launchAtLogin: Bool
 
     let client = MPMClient()
@@ -28,11 +58,26 @@ final class ManagerStore: ObservableObject {
     private var noticeTask: Task<Void, Never>?
 
     init() {
+        selectedMachine = UserDefaults.standard.string(forKey: Self.selectedMachineKey) ?? ""
+        if let rawTab = UserDefaults.standard.string(forKey: Self.activeTabKey),
+           let savedTab = PopoverTab(rawValue: rawTab) {
+            activeTab = savedTab
+        } else {
+            activeTab = .projects
+        }
+        let savedStars = UserDefaults.standard.stringArray(forKey: Self.starredProjectsKey) ?? []
+        starredProjects = Set(savedStars)
         launchAtLogin = LoginItemController.isEnabled
     }
 
     var localMachineName: String {
         config?.machineName ?? ""
+    }
+
+    var currentSnapshot: MachineSnapshot? {
+        snapshots.first(where: { $0.config.name == selectedMachine })
+            ?? snapshots.first(where: \.isLocal)
+            ?? snapshots.first
     }
 
     var totalRunningCount: Int {
@@ -53,56 +98,56 @@ final class ManagerStore: ObservableObject {
         }
     }
 
-    var visibleSnapshots: [MachineSnapshot] {
-        if let selectedMachine {
-            return snapshots.filter { $0.config.name == selectedMachine }
+    func isStarred(_ projectName: String) -> Bool {
+        starredProjects.contains(projectName)
+    }
+
+    func toggleStar(_ projectName: String) {
+        if starredProjects.contains(projectName) {
+            starredProjects.remove(projectName)
+        } else {
+            starredProjects.insert(projectName)
         }
-        return snapshots
     }
 
     var filteredProjects: [ScopedProject] {
+        guard let snap = currentSnapshot, snap.reachable, let state = snap.state else { return [] }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        var items: [ScopedProject] = []
 
-        for snap in visibleSnapshots {
-            guard snap.reachable, let state = snap.state else { continue }
-            for project in state.projects {
-                if runningOnly && !project.hasAnyRunning { continue }
-                if !query.isEmpty {
-                    let projectMatches =
-                        project.name.lowercased().contains(query) ||
-                        project.aliases.contains { $0.lowercased().contains(query) } ||
-                        project.ports.contains { String($0).contains(query) } ||
-                        (project.configuredPort.map { String($0).contains(query) } ?? false) ||
-                        snap.config.name.lowercased().contains(query)
+        let filtered = state.projects.filter { project in
+            if runningOnly && !project.hasAnyRunning { return false }
+            guard !query.isEmpty else { return true }
 
-                    let worktreeMatches = project.worktrees.contains { wt in
-                        wt.name.lowercased().contains(query) ||
-                        (wt.branch?.lowercased().contains(query) ?? false) ||
-                        wt.ports.contains { String($0).contains(query) } ||
-                        (wt.configuredPort.map { String($0).contains(query) } ?? false)
-                    }
+            let projectMatches =
+                project.name.lowercased().contains(query) ||
+                project.aliases.contains { $0.lowercased().contains(query) } ||
+                project.ports.contains { String($0).contains(query) } ||
+                (project.configuredPort.map { String($0).contains(query) } ?? false)
 
-                    if !projectMatches && !worktreeMatches { continue }
-                }
-                items.append(ScopedProject(machine: snap.config, isLocal: snap.isLocal, project: project))
+            let worktreeMatches = project.worktrees.contains { wt in
+                wt.name.lowercased().contains(query) ||
+                (wt.branch?.lowercased().contains(query) ?? false) ||
+                wt.aliases.contains { $0.lowercased().contains(query) } ||
+                wt.ports.contains { String($0).contains(query) } ||
+                (wt.configuredPort.map { String($0).contains(query) } ?? false)
             }
+
+            return projectMatches || worktreeMatches
         }
 
-        return items.sorted { lhs, rhs in
-            if lhs.project.hasAnyRunning != rhs.project.hasAnyRunning {
-                return lhs.project.hasAnyRunning && !rhs.project.hasAnyRunning
-            }
-            let lhsHasRoute = !lhs.project.aliases.isEmpty || lhs.project.configuredPort != nil
-            let rhsHasRoute = !rhs.project.aliases.isEmpty || rhs.project.configuredPort != nil
-            if lhsHasRoute != rhsHasRoute {
-                return lhsHasRoute && !rhsHasRoute
-            }
-            if lhs.project.name != rhs.project.name {
+        return filtered
+            .map { ScopedProject(machine: snap.config, isLocal: snap.isLocal, project: $0) }
+            .sorted { lhs, rhs in
+                if lhs.project.hasAnyRunning != rhs.project.hasAnyRunning {
+                    return lhs.project.hasAnyRunning && !rhs.project.hasAnyRunning
+                }
+                let lhsStar = isStarred(lhs.project.name)
+                let rhsStar = isStarred(rhs.project.name)
+                if lhsStar != rhsStar {
+                    return lhsStar && !rhsStar
+                }
                 return lhs.project.name.localizedCaseInsensitiveCompare(rhs.project.name) == .orderedAscending
             }
-            return lhs.machine.name < rhs.machine.name
-        }
     }
 
     func popoverOpened() {
@@ -132,6 +177,9 @@ final class ManagerStore: ObservableObject {
         do {
             let loadedConfig = try await client.loadConfig()
             config = loadedConfig
+            if selectedMachine.isEmpty || !loadedConfig.machines.contains(where: { $0.name == selectedMachine }) {
+                selectedMachine = loadedConfig.machineName
+            }
             snapshots = try await client.fetchAllStates(config: loadedConfig)
             errorMessage = nil
         } catch {
@@ -164,14 +212,75 @@ final class ManagerStore: ObservableObject {
         }
     }
 
-    func setAlias(name: String, port: Int, targetMachine: String?) async {
-        guard let config else { return }
-        let targets: [MachineConfig]
-        if let targetMachine, targetMachine != "all" {
-            targets = config.machines.filter { $0.name == targetMachine }
-        } else {
-            targets = config.machines
+    func beginRename(
+        key: String,
+        oldName: String?,
+        port: Int,
+        projectPath: String? = nil,
+        allowPortEdit: Bool = false,
+        syncAllDefault: Bool = false
+    ) {
+        if renameEditor?.key == key {
+            renameEditor = nil
+            return
         }
+        renameEditor = RenameEditorState(
+            key: key,
+            oldName: oldName,
+            newName: oldName ?? "",
+            portText: String(port),
+            projectPath: projectPath,
+            allowPortEdit: allowPortEdit,
+            syncAllMachines: syncAllDefault
+        )
+    }
+
+    func commitRename(machine: MachineConfig) async {
+        guard let editor = renameEditor, let config else { return }
+        let trimmedName = editor.newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            errorMessage = "Alias name cannot be empty."
+            return
+        }
+        guard let port = Int(editor.portText.trimmingCharacters(in: .whitespacesAndNewlines)),
+              port >= 1 && port <= 65_535 else {
+            errorMessage = "Port must be an integer between 1 and 65535."
+            return
+        }
+
+        let targets = editor.syncAllMachines ? config.machines : [machine]
+        var succeeded: [String] = []
+        var errors: [String] = []
+
+        for targetMachine in targets {
+            do {
+                try await client.renameAlias(
+                    machine: targetMachine,
+                    localMachineName: config.machineName,
+                    oldName: editor.oldName,
+                    newName: trimmedName,
+                    port: port,
+                    projectPath: editor.projectPath
+                )
+                succeeded.append(targetMachine.name)
+            } catch {
+                errors.append("\(targetMachine.name): \(error.localizedDescription)")
+            }
+        }
+
+        renameEditor = nil
+        if !succeeded.isEmpty {
+            showNotice("Aliased :\(String(port)) → \(trimmedName) on \(succeeded.joined(separator: ", "))")
+        }
+        if !errors.isEmpty {
+            errorMessage = errors.joined(separator: " · ")
+        }
+        await refresh()
+    }
+
+    func setAlias(name: String, port: Int, syncAll: Bool) async {
+        guard let config, let current = currentSnapshot?.config else { return }
+        let targets = syncAll ? config.machines : [current]
 
         var succeeded: [String] = []
         var errors: [String] = []
@@ -190,7 +299,7 @@ final class ManagerStore: ObservableObject {
         }
 
         if !succeeded.isEmpty {
-            showNotice("Set \(name) → :\(port) on \(succeeded.joined(separator: ", "))")
+            showNotice("Set \(name) → :\(String(port)) on \(succeeded.joined(separator: ", "))")
         }
         if !errors.isEmpty {
             errorMessage = errors.joined(separator: " · ")

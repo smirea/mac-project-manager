@@ -196,6 +196,38 @@ export async function runDaemon(): Promise<void> {
           return json({ aliases: loadAliases() });
         }
 
+        if (url.pathname === "/api/aliases/rename" && req.method === "POST") {
+          const body = (await req.json()) as {
+            oldName?: string;
+            newName?: string;
+            port?: number;
+            projectPath?: string;
+          };
+          if (!body.newName) return errorJson("Missing required field: newName");
+          const newName = validateAliasName(body.newName);
+          const oldName = body.oldName ? validateAliasName(body.oldName) : undefined;
+          const existing = loadAliases();
+          const prevEntry = oldName ? existing.find((a) => a.name === oldName) : undefined;
+          const port = validatePort(
+            body.port !== undefined ? Number(body.port) : (prevEntry?.port ?? NaN),
+          );
+          const projectPath = body.projectPath ?? prevEntry?.projectPath;
+          const filtered = existing.filter((a) => a.name !== newName && a.name !== oldName);
+          const next: AliasEntry = {
+            name: newName,
+            port,
+            ...(projectPath ? { projectPath } : {}),
+          };
+          filtered.push(next);
+          saveAliases(filtered);
+          const caddyResult = await reloadCaddy(
+            config,
+            filtered,
+            Boolean(process.env.CLOUDFLARE_API_TOKEN),
+          );
+          return json({ ok: true, alias: next, removed: oldName && oldName !== newName ? oldName : null, caddy: caddyResult });
+        }
+
         const aliasMatch = url.pathname.match(/^\/api\/aliases\/([^/]+)$/);
         if (aliasMatch) {
           const name = validateAliasName(decodeURIComponent(aliasMatch[1]!));

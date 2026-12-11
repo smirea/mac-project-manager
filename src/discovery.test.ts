@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   buildUrls,
+  hasHttpClientProject,
   parseEnvText,
   parseLsofListenOutput,
   pickPrimaryPort,
@@ -74,5 +78,36 @@ EMPTY= # {optional string}
       urls: ["https://24240.devbox.stf.lol", "https://24240.localhost"],
       primaryUrl: "https://24240.devbox.stf.lol",
     });
+  });
+
+  test("hasHttpClientProject filters out CLI tools and Chrome extensions while keeping web apps", () => {
+    const base = mkdtempSync(path.join(tmpdir(), "mpm-http-test-"));
+    try {
+      const cliDir = path.join(base, "env-manager");
+      mkdirSync(cliDir);
+      writeFileSync(
+        path.join(cliDir, "package.json"),
+        JSON.stringify({ scripts: { dev: "bun --watch src/cli.ts" }, dependencies: { yargs: "18" } }),
+      );
+      expect(hasHttpClientProject(cliDir, { allPorts: [] })).toBe(false);
+
+      const extDir = path.join(base, "ext");
+      mkdirSync(extDir);
+      writeFileSync(
+        path.join(extDir, "package.json"),
+        JSON.stringify({ scripts: { dev: "wxt" }, devDependencies: { wxt: "0.20", vite: "8" } }),
+      );
+      expect(hasHttpClientProject(extDir, { allPorts: [] })).toBe(false);
+
+      const webDir = path.join(base, "web-app");
+      mkdirSync(path.join(webDir, "apps", "web"), { recursive: true });
+      writeFileSync(
+        path.join(webDir, "apps", "web", "package.json"),
+        JSON.stringify({ devDependencies: { vite: "8.0.0" } }),
+      );
+      expect(hasHttpClientProject(webDir, { allPorts: [] })).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

@@ -472,6 +472,80 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
             },
           )
           .command(
+            "rename <old> <new>",
+            "Rename an existing alias (or port alias) and gracefully reload Caddy",
+            (sub) =>
+              sub
+                .positional("old", { type: "string", demandOption: true })
+                .positional("new", { type: "string", demandOption: true })
+                .option("port", { type: "number", describe: "Optional new port number" })
+                .option("machine", { alias: "m", type: "string", default: "all" }),
+            async (args) => {
+              const newName = validateAliasName(args.new);
+              const oldIsPort = /^\d+$/.test(args.old.trim());
+              const oldName = oldIsPort ? undefined : validateAliasName(args.old);
+              const explicitPort =
+                args.port !== undefined
+                  ? validatePort(args.port)
+                  : oldIsPort
+                    ? validatePort(Number(args.old.trim()))
+                    : undefined;
+              const config = loadConfig();
+              const secrets = loadRepoSecrets();
+              const client = secrets.MPM_API_TOKEN
+                ? new MpmClient(config, secrets.MPM_API_TOKEN)
+                : undefined;
+              const machines =
+                args.machine === "all"
+                  ? config.machines
+                  : args.machine === "local"
+                    ? config.machines.filter((m) => m.name === config.machineName)
+                    : config.machines.filter((m) => m.name === args.machine);
+
+              for (const machine of machines) {
+                if (machine.name === config.machineName) {
+                  const existing = loadAliases();
+                  const prev = oldName ? existing.find((a) => a.name === oldName) : undefined;
+                  const port = explicitPort ?? prev?.port;
+                  if (!port) {
+                    console.error(`[${machine.name}] skipped (alias "${oldName}" not found)`);
+                    continue;
+                  }
+                  const filtered = existing.filter((a) => a.name !== newName && a.name !== oldName);
+                  filtered.push({
+                    name: newName,
+                    port,
+                    ...(prev?.projectPath ? { projectPath: prev.projectPath } : {}),
+                  });
+                  saveAliases(filtered);
+                  const reloaded = await reloadCaddy(
+                    config,
+                    filtered,
+                    Boolean(secrets.CLOUDFLARE_API_TOKEN),
+                  );
+                  console.log(
+                    `[${machine.name}] ${oldName ?? `:${port}`} -> ${newName} (:${port})${reloaded.reloaded ? " (caddy reloaded)" : ""}`,
+                  );
+                } else if (client) {
+                  try {
+                    const res = await client.renameAlias(machine, {
+                      oldName,
+                      newName,
+                      port: explicitPort,
+                    });
+                    console.log(
+                      `[${machine.name}] ${oldName ?? `:${res.alias.port}`} -> ${res.alias.name} (:${res.alias.port})${res.caddy?.reloaded ? " (caddy reloaded)" : ""}`,
+                    );
+                  } catch (error) {
+                    console.error(
+                      `[${machine.name}] skipped (${error instanceof Error ? error.message : String(error)})`,
+                    );
+                  }
+                }
+              }
+            },
+          )
+          .command(
             ["rm <name>", "remove <name>"],
             "Remove an alias and gracefully reload Caddy",
             (sub) =>
@@ -532,7 +606,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
               console.log(String(nextAvailablePort(allAliases)));
             },
           )
-          .demandCommand(1, "Choose list, set, rm, or next-port."),
+          .demandCommand(1, "Choose list, set, rename, rm, or next-port."),
       () => {},
     )
     .command(

@@ -235,6 +235,42 @@ actor MPMClient {
         }
     }
 
+    func renameAlias(
+        machine: MachineConfig,
+        localMachineName: String,
+        oldName: String?,
+        newName: String,
+        port: Int,
+        projectPath: String? = nil
+    ) async throws {
+        let token = try loadToken()
+        let base = try baseURL(for: machine, localMachineName: localMachineName)
+        guard let url = URL(string: "\(base)/api/aliases/rename") else {
+            throw MPMClientError.invalidURL("\(base)/api/aliases/rename")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        struct RenamePayload: Encodable {
+            let oldName: String?
+            let newName: String
+            let port: Int
+            let projectPath: String?
+        }
+        request.httpBody = try JSONEncoder().encode(
+            RenamePayload(oldName: oldName, newName: newName, port: port, projectPath: projectPath)
+        )
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let msg = parseErrorMessage(from: data) ?? "Failed to rename alias"
+            throw MPMClientError.serverError(msg)
+        }
+    }
+
     func removeAlias(
         machine: MachineConfig,
         localMachineName: String,

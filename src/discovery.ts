@@ -132,11 +132,109 @@ export function detectStartCommand(dir: string, projectName: string, config: Mpm
       scripts?: Record<string, string>;
     };
     if (pkg.scripts?.dev) return "bun run dev";
+    if (pkg.scripts?.["dev:web"]) return "bun run dev:web";
     if (pkg.scripts?.start) return "bun run start";
   } catch {
     return undefined;
   }
   return undefined;
+}
+
+const HTTP_CLIENT_DEPS = [
+  "vite",
+  "next",
+  "nuxt",
+  "@sveltejs/kit",
+  "react-scripts",
+  "astro",
+  "@remix-run/dev",
+  "webpack-dev-server",
+  "@tanstack/start",
+] as const;
+
+const HTTP_CLIENT_SUBDIRS = [
+  "apps/web",
+  "apps/ui",
+  "apps/client",
+  "app-web",
+  "client",
+  "web",
+  "ui",
+  "frontend",
+] as const;
+
+const WEB_CONFIG_FILES = [
+  "vite.config.ts",
+  "vite.config.js",
+  "vite.config.mjs",
+  "next.config.ts",
+  "next.config.js",
+  "next.config.mjs",
+  "svelte.config.js",
+  "svelte.config.ts",
+  "astro.config.mjs",
+  "astro.config.ts",
+  "nuxt.config.ts",
+] as const;
+
+function readJsonSafe(filePath: string): Record<string, unknown> | undefined {
+  if (!existsSync(filePath)) return undefined;
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+function packageHasHttpClient(pkg: Record<string, unknown>): boolean {
+  const deps = (pkg.dependencies ?? {}) as Record<string, unknown>;
+  const devDeps = (pkg.devDependencies ?? {}) as Record<string, unknown>;
+  // Chrome extensions built with WXT aren't browser HTTP apps.
+  if ("wxt" in deps || "wxt" in devDeps) return false;
+  for (const dep of HTTP_CLIENT_DEPS) {
+    if (dep in deps || dep in devDeps) return true;
+  }
+  const scripts = (pkg.scripts ?? {}) as Record<string, unknown>;
+  for (const key of ["dev", "dev:web", "start"]) {
+    const val = scripts[key];
+    if (
+      typeof val === "string" &&
+      /\b(vite|next\s+dev|react-scripts\s+start|astro\s+dev|nuxt\s+dev)\b|\.html\b/.test(val)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasHttpClientProject(dir: string, envPorts: ParsedEnvPorts): boolean {
+  if (envPorts.hostAlias || envPorts.primaryPort !== undefined) return true;
+
+  const rootPkg = readJsonSafe(path.join(dir, "package.json"));
+  if (rootPkg) {
+    const rootDeps = {
+      ...((rootPkg.dependencies ?? {}) as Record<string, unknown>),
+      ...((rootPkg.devDependencies ?? {}) as Record<string, unknown>),
+    };
+    if ("wxt" in rootDeps) return false;
+    if (packageHasHttpClient(rootPkg)) return true;
+  }
+
+  for (const cfgFile of WEB_CONFIG_FILES) {
+    if (existsSync(path.join(dir, cfgFile))) return true;
+  }
+
+  for (const sub of HTTP_CLIENT_SUBDIRS) {
+    const subDir = path.join(dir, sub);
+    if (!existsSync(subDir)) continue;
+    const subPkg = readJsonSafe(path.join(subDir, "package.json"));
+    if (subPkg && packageHasHttpClient(subPkg)) return true;
+    for (const cfgFile of WEB_CONFIG_FILES) {
+      if (existsSync(path.join(subDir, cfgFile))) return true;
+    }
+  }
+
+  return false;
 }
 
 export interface DiscoveredWorktree {
@@ -423,7 +521,9 @@ export function discoverMachineProjects(options: {
       continue;
     }
     for (const entry of entries) {
-      if (entry.startsWith(".") || entry === "node_modules") continue;
+      if (entry.startsWith(".") || entry === "node_modules" || entry === "mac-project-manager") {
+        continue;
+      }
       const fullPath = safeRealpath(path.join(codeDir, entry));
       try {
         if (!statSync(fullPath).isDirectory()) continue;
@@ -439,8 +539,16 @@ export function discoverMachineProjects(options: {
         aliasesByPath.has(fullPath) ||
         (envPorts.primaryPort !== undefined && aliasesByPort.has(envPorts.primaryPort)) ||
         aliases.some((a) => a.name === entry.toLowerCase());
+      const hasRunningListener =
+        managed.has(fullPath) ||
+        worktrees.some((wt) => managed.has(wt.path)) ||
+        listeners.some(
+          (l) =>
+            l.cwd !== undefined &&
+            (isPathInside(l.cwd, fullPath) || worktrees.some((wt) => isPathInside(l.cwd!, wt.path))),
+        );
 
-      if (!command && !hasAlias && worktrees.length === 0 && !managed.has(fullPath)) {
+      if (!hasRunningListener && !hasAlias && !hasHttpClientProject(fullPath, envPorts)) {
         continue;
       }
 
@@ -623,6 +731,20 @@ export function discoverMachineProjects(options: {
       .map((wt) => {
         const wtEnv = parseEnvPorts(wt.path);
         const wtCmd = detectStartCommand(wt.path, repo.name, config);
+        const wtListeners = listenersByTarget.get(wt.path) ?? [];
+        const wtPorts = new Set<number>([
+          ...wtListeners.map((l) => l.port),
+          ...(wtEnv.primaryPort ? [wtEnv.primaryPort] : []),
+        ]);
+        const wtAliases = new Map<string, AliasEntry>();
+        for (const a of aliasesByPath.get(wt.path) ?? []) wtAliases.set(a.name, a);
+        for (const port of wtPorts) {
+          for (const a of aliasesByPort.get(port) ?? []) {
+            if (!a.projectPath || safeRealpath(a.projectPath) === wt.path) {
+              wtAliases.set(a.name, a);
+            }
+          }
+        }
         return buildTarget({
           name: wt.name,
           targetPath: wt.path,
@@ -630,7 +752,7 @@ export function discoverMachineProjects(options: {
           branch: wt.branch,
           envPorts: wtEnv,
           command: wtCmd,
-          explicitAliases: [],
+          explicitAliases: [...wtAliases.values()],
         });
       })
       .sort((a, b) => Number(b.running) - Number(a.running) || a.name.localeCompare(b.name));
@@ -662,6 +784,15 @@ export function discoverMachineProjects(options: {
 
   const unattachedPorts = listeners
     .filter((l) => !matchedListenerKeys.has(`${l.pid}:${l.port}`) && isLikelyExternalDevServer(l))
+    .map((l) => {
+      const portAliases = (aliasesByPort.get(l.port) ?? []).map((a) => a.name);
+      const { primaryUrl } = buildUrls({ aliases: portAliases, primaryPort: l.port, domain });
+      return {
+        ...l,
+        aliases: portAliases,
+        url: primaryUrl,
+      };
+    })
     .sort((a, b) => a.port - b.port);
 
   return { projects, unattachedPorts };
