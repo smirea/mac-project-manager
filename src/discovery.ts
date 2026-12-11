@@ -272,7 +272,13 @@ export function scanListeningPorts(daemonPort: number): {
 
   const rawListeners = parseLsofListenOutput(lsofListen.stdout.toString("utf8")).filter((item) => {
     if (item.pid === process.pid) return false;
-    if (item.port === 80 || item.port === 443 || item.port === CADDY_ADMIN_PORT || item.port === daemonPort) {
+    // Skip macOS ephemeral ports (>=49152) and privileged/internal proxy ports.
+    if (
+      item.port < 1024 ||
+      item.port >= 49_152 ||
+      item.port === CADDY_ADMIN_PORT ||
+      item.port === daemonPort
+    ) {
       return false;
     }
     if (IGNORED_COMMANDS.has(item.command)) return false;
@@ -317,7 +323,11 @@ export function scanListeningPorts(daemonPort: number): {
         cwd: cwds.get(item.pid),
       };
     })
-    .filter((item) => !/^\/(System|usr\/libexec|usr\/sbin)\//.test(item.command));
+    .filter(
+      (item) =>
+        !/^\/(System|usr\/libexec|usr\/sbin|Applications)\//.test(item.command) &&
+        !/\.app\/Contents\//.test(item.command),
+    );
 
   return { listeners, processes };
 }
