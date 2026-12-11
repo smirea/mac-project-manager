@@ -74,6 +74,7 @@ export function loadConfig(): MpmConfig {
     codeDirs: (parsed.codeDirs && parsed.codeDirs.length > 0 ? parsed.codeDirs : fallback.codeDirs).map(expandHome),
     machines,
     projectCommands: parsed.projectCommands ?? {},
+    ...(parsed.extraHosts ? { extraHosts: parsed.extraHosts } : {}),
   };
 }
 

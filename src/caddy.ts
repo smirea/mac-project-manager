@@ -19,6 +19,7 @@ export interface RenderCaddyfileOptions {
   daemonPort: number;
   aliases: AliasEntry[];
   useCloudflareTls: boolean;
+  extraHosts?: Record<string, string>;
 }
 
 export function subdomainLabelIndex(domain: string): number {
@@ -26,7 +27,7 @@ export function subdomainLabelIndex(domain: string): number {
 }
 
 export function renderCaddyfile(options: RenderCaddyfileOptions): string {
-  const { domain, daemonPort, aliases, useCloudflareTls } = options;
+  const { domain, daemonPort, aliases, useCloudflareTls, extraHosts } = options;
   const sortedAliases = [...aliases].sort((a, b) => a.name.localeCompare(b.name));
 
   const mapLines: string[] = [
@@ -41,6 +42,9 @@ export function renderCaddyfile(options: RenderCaddyfileOptions): string {
       "{",
       `\tadmin 127.0.0.1:${CADDY_ADMIN_PORT}`,
       "\tskip_install_trust",
+      "\ton_demand_tls {",
+      `\t\task http://127.0.0.1:${daemonPort}/internal/caddy-ask`,
+      "\t}",
       "\tpki {",
       "\t\tca local {",
       '\t\t\tname "Mac Project Manager Local CA"',
@@ -85,17 +89,38 @@ export function renderCaddyfile(options: RenderCaddyfileOptions): string {
     );
   }
 
+  for (const [host, upstream] of Object.entries(extraHosts ?? {}).sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const tlsLines = host.endsWith(".ts.net")
+      ? ["\ttls {", "\t\tget_certificate tailscale", "\t}"]
+      : ["\ttls internal"];
+    blocks.push(
+      [`${host} {`, ...tlsLines, `\treverse_proxy ${upstream}`, "}"].join("\n"),
+    );
+  }
+
+  // On-demand per-host leaf certs for *.localhost avoid browser rejection of *.tld wildcards.
   blocks.push(
     [
-      "*.localhost {",
-      "\ttls internal",
+      "http://*.localhost {",
+      "\tredir https://{host}{uri} 308",
+      "}",
+    ].join("\n"),
+    [
+      "https:// {",
+      "\ttls internal {",
+      "\t\ton_demand",
+      "\t}",
       "\t@mpm host _mpm.localhost",
       "\thandle @mpm {",
       `\t\treverse_proxy 127.0.0.1:${daemonPort}`,
       "\t}",
-      "\thandle {",
+      "\t@localhost host *.localhost",
+      "\thandle @localhost {",
       "\t\timport mpm_routes {labels.1}",
       "\t}",
+      '\trespond "Unknown host {host}" 404',
       "}",
     ].join("\n"),
   );
@@ -121,6 +146,7 @@ export function writeCaddyfile(
     daemonPort: config.daemonPort ?? DEFAULT_DAEMON_PORT,
     aliases,
     useCloudflareTls: Boolean(domain && useCloudflareTls),
+    extraHosts: config.extraHosts,
   });
   mkdirSync(CONFIG_DIR, { recursive: true });
   const tmpPath = `${CADDYFILE_PATH}.tmp`;

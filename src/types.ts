@@ -12,6 +12,7 @@ export interface MpmConfig {
   codeDirs: string[];
   machines: MachineConfig[];
   projectCommands: Record<string, string>;
+  extraHosts?: Record<string, string>;
 }
 
 export interface AliasEntry {

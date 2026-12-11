@@ -26,7 +26,8 @@ describe("caddyfile generation", () => {
     expect(caddyfile).toContain('42990 ""');
     expect(caddyfile).toContain("pandemic0 127.0.0.1:14240");
     expect(caddyfile).toContain("vitals 127.0.0.1:6000");
-    expect(caddyfile).toContain("*.localhost {");
+    expect(caddyfile).toContain("on_demand_tls {");
+    expect(caddyfile).toContain("https:// {");
     expect(caddyfile).toContain("import mpm_routes {labels.1}");
   });
 
@@ -39,7 +40,21 @@ describe("caddyfile generation", () => {
     });
 
     expect(caddyfile).not.toContain("*.devbox.stf.lol");
-    expect(caddyfile).toContain("*.localhost {");
+    expect(caddyfile).toContain("https:// {");
+  });
+
+  test("renders tailscale TLS passthrough for extra .ts.net hosts", () => {
+    const caddyfile = renderCaddyfile({
+      domain: "mbp.stf.lol",
+      daemonPort: 42_990,
+      aliases: [],
+      useCloudflareTls: true,
+      extraHosts: { "my-mac.tailnet.ts.net": "127.0.0.1:3773" },
+    });
+
+    expect(caddyfile).toContain("my-mac.tailnet.ts.net {");
+    expect(caddyfile).toContain("get_certificate tailscale");
+    expect(caddyfile).toContain("reverse_proxy 127.0.0.1:3773");
   });
 });
 
