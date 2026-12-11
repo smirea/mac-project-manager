@@ -2,22 +2,29 @@
   "name": "mac-project-manager",
   "private": true,
   "packageManager": "bun@1.4.5",
+  "bin": {
+    "mpm": "./src/cli.ts",
+    "mac-project-manager": "./src/cli.ts"
+  },
   "scripts": {
     "postinstall": "[ ! -d .git ] || lefthook install",
     "lint": "oxlint --fix",
     "lint:ci": "oxlint",
     "typecheck": "bun check",
     "test": "bun test --pass-with-no-tests",
-    "dev": "bun --watch src/index.ts",
-    "build": "bun build src/index.ts --target bun --outdir dist"
+    "env:generate": "env-manager gen --local",
+    "dev": "bun --watch src/cli.ts daemon",
+    "build": "bun build src/cli.ts --target bun --outdir dist",
+    "app:build": "./app/scripts/build-app.sh",
+    "app:run": "./app/scripts/run.sh"
   },
   "dependencies": {
-    "es-toolkit": "^1.54.0",
-    "kill-port-process": "^5.0.0",
-    "lodash": "^4.18.1"
+    "yargs": "^18.2.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "@types/yargs": "^17.0.35",
     "lefthook": "^2.3.2",
     "oxlint": "^1.97.0",
     "typescript": "^7.0.2"
