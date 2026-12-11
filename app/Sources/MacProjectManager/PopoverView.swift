@@ -209,7 +209,7 @@ struct PopoverView: View {
                             let url = machine.domain.map { "https://\(lp.port).\($0)" } ?? "https://\(lp.port).localhost"
                             HStack(spacing: 8) {
                                 Circle().fill(Color.green).frame(width: 6, height: 6)
-                                Text(":\(lp.port)")
+                                Text(":\(String(lp.port))")
                                     .font(.system(.caption, design: .monospaced).weight(.semibold))
                                 Text(machine.name)
                                     .font(.caption2)
@@ -223,7 +223,7 @@ struct PopoverView: View {
                                 .buttonStyle(.link)
                                 .font(.caption)
                                 Spacer()
-                                Text("pid \(lp.pid)")
+                                Text("pid \(String(lp.pid))")
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                             }
@@ -304,7 +304,7 @@ struct PopoverView: View {
                                     HStack(spacing: 8) {
                                         Text(alias.name)
                                             .font(.system(.caption, design: .monospaced).weight(.medium))
-                                        Text("→ :\(alias.port)")
+                                        Text("→ :\(String(alias.port))")
                                             .font(.system(.caption, design: .monospaced))
                                             .foregroundStyle(.secondary)
                                         Spacer()
@@ -565,7 +565,7 @@ private struct TargetRowContent: View {
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.secondary)
                     } else if let port = target.configuredPort {
-                        Text(":\(port)")
+                        Text(":\(String(port))")
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(.tertiary)
                     }
@@ -665,7 +665,7 @@ private struct NestedWorktreeRow: View {
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
                     } else if let port = worktree.configuredPort {
-                        Text(":\(port)")
+                        Text(":\(String(port))")
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.tertiary)
                     }
