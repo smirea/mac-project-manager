@@ -766,15 +766,22 @@ private struct TargetRowContent: View {
                 } else {
                     HStack(spacing: 4) {
                         if let port = target.primaryPort {
-                            ActionIconButton(symbol: "tag", help: "Rename alias for :\(String(port)) across all Macs") {
+                            let isConfiguredPrimary = target.configuredPort == nil || port == target.configuredPort
+                            let activePortAlias = store.currentSnapshot?.state?.aliases.first(where: {
+                                $0.port == port && target.aliases.contains($0.name)
+                            })?.name
+                            let helpText = isConfiguredPrimary
+                                ? "Rename alias for :\(String(port)) across all Macs"
+                                : "Alias port :\(String(port))"
+                            ActionIconButton(symbol: "tag", help: helpText) {
                                 store.beginRename(
                                     key: renameKey,
-                                    oldName: target.aliases.first,
+                                    oldName: isConfiguredPrimary ? (activePortAlias ?? target.aliases.first) : activePortAlias,
                                     port: port,
-                                    projectName: target.name,
+                                    projectName: isConfiguredPrimary ? target.name : nil,
                                     projectPath: target.path,
                                     allowPortEdit: false,
-                                    syncAllMachines: true
+                                    syncAllMachines: isConfiguredPrimary
                                 )
                             }
                         }
@@ -876,10 +883,13 @@ private struct NestedWorktreeRow: View {
                 } else {
                     HStack(spacing: 3) {
                         if let port = worktree.primaryPort {
+                            let activePortAlias = store.currentSnapshot?.state?.aliases.first(where: {
+                                $0.port == port && worktree.aliases.contains($0.name)
+                            })?.name
                             ActionIconButton(symbol: "tag", help: "Alias port :\(String(port))") {
                                 store.beginRename(
                                     key: renameKey,
-                                    oldName: worktree.aliases.first,
+                                    oldName: activePortAlias,
                                     port: port,
                                     projectName: nil,
                                     projectPath: worktree.path,

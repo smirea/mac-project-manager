@@ -9,6 +9,7 @@ import {
   parseEnvText,
   parseLsofListenOutput,
   pickPrimaryPort,
+  resolveTargetUrls,
 } from "./discovery.ts";
 
 describe("env and listener parsing", () => {
@@ -55,6 +56,61 @@ EMPTY= # {optional string}
         aliasPorts: [],
       }),
     ).toBe(24_240);
+    expect(
+      pickPrimaryPort({
+        listeningPorts: [9229, 14_241],
+        configuredPort: 14_240,
+        aliasPorts: [14_240],
+        knownPorts: [14_240, 14_241],
+      }),
+    ).toBe(14_241);
+  });
+
+  test("resolveTargetUrls uses the listening port URL instead of an alias bound to a non-listening port", () => {
+    expect(
+      resolveTargetUrls({
+        listeningPorts: [14_241],
+        configuredPort: 14_240,
+        knownPorts: [14_240, 14_241],
+        explicitAliases: [{ name: "pandemic-s0", port: 14_240 }],
+        domain: "mbp.stf.lol",
+      }),
+    ).toEqual({
+      primaryPort: 14_241,
+      aliases: ["pandemic-s0"],
+      urls: ["https://14241.mbp.stf.lol", "https://14241.localhost"],
+      primaryUrl: "https://14241.mbp.stf.lol",
+    });
+
+    expect(
+      resolveTargetUrls({
+        listeningPorts: [14_240, 14_241],
+        configuredPort: 14_240,
+        knownPorts: [14_240, 14_241],
+        explicitAliases: [{ name: "pandemic-s0", port: 14_240 }],
+        domain: "mbp.stf.lol",
+      }),
+    ).toEqual({
+      primaryPort: 14_240,
+      aliases: ["pandemic-s0"],
+      urls: ["https://pandemic-s0.mbp.stf.lol", "https://pandemic-s0.localhost"],
+      primaryUrl: "https://pandemic-s0.mbp.stf.lol",
+    });
+
+    expect(
+      resolveTargetUrls({
+        listeningPorts: [],
+        configuredPort: 14_240,
+        knownPorts: [14_240, 14_241],
+        explicitAliases: [{ name: "pandemic-s0", port: 14_240 }],
+        domain: "mbp.stf.lol",
+      }),
+    ).toEqual({
+      primaryPort: 14_240,
+      aliases: ["pandemic-s0"],
+      urls: ["https://pandemic-s0.mbp.stf.lol", "https://pandemic-s0.localhost"],
+      primaryUrl: "https://pandemic-s0.mbp.stf.lol",
+    });
   });
 
   test("buildUrls returns domain + localhost URLs for aliases and port fallback for worktrees", () => {

@@ -455,15 +455,66 @@ export function pickPrimaryPort(options: {
   listeningPorts: number[];
   configuredPort?: number;
   aliasPorts: number[];
+  knownPorts?: number[];
 }): number | undefined {
-  const { listeningPorts, configuredPort, aliasPorts } = options;
+  const { listeningPorts, configuredPort, aliasPorts, knownPorts = [] } = options;
   if (configuredPort && listeningPorts.includes(configuredPort)) return configuredPort;
   for (const aliasPort of aliasPorts) {
     if (listeningPorts.includes(aliasPort)) return aliasPort;
   }
+  for (const knownPort of knownPorts) {
+    if (listeningPorts.includes(knownPort)) return knownPort;
+  }
   if (listeningPorts.length > 0) return Math.min(...listeningPorts);
   if (configuredPort) return configuredPort;
   return aliasPorts[0];
+}
+
+export function resolveTargetUrls(options: {
+  listeningPorts: number[];
+  configuredPort?: number;
+  knownPorts?: number[];
+  explicitAliases: Pick<AliasEntry, "name" | "port">[];
+  domain?: string;
+}): {
+  primaryPort?: number;
+  aliases: string[];
+  urls: string[];
+  primaryUrl?: string;
+} {
+  const { listeningPorts, configuredPort, knownPorts, explicitAliases, domain } = options;
+  const primaryPort = pickPrimaryPort({
+    listeningPorts,
+    configuredPort,
+    aliasPorts: explicitAliases.map((a) => a.port),
+    knownPorts,
+  });
+
+  const primaryAliases = explicitAliases
+    .filter((a) => !primaryPort || a.port === primaryPort)
+    .map((a) => a.name);
+  const aliases = [
+    ...new Set([
+      ...primaryAliases,
+      ...explicitAliases.map((a) => a.name),
+    ]),
+  ];
+
+  // When actively listening, only use aliases routing to the live port so we never advertise a 502 URL.
+  const urlAliases =
+    listeningPorts.length > 0
+      ? primaryAliases
+      : primaryAliases.length > 0
+        ? primaryAliases
+        : aliases;
+
+  const { urls, primaryUrl } = buildUrls({
+    aliases: urlAliases,
+    primaryPort,
+    domain,
+  });
+
+  return { primaryPort, aliases, urls, primaryUrl };
 }
 
 export function isPathInside(child: string, parent: string): boolean {
@@ -662,25 +713,16 @@ export function discoverMachineProjects(options: {
         : "stopped";
 
     const aliasPorts = args.explicitAliases.map((a) => a.port);
-    const primaryPort = pickPrimaryPort({
+    const {
+      primaryPort,
+      aliases: allAliasNames,
+      urls,
+      primaryUrl,
+    } = resolveTargetUrls({
       listeningPorts,
       configuredPort: args.envPorts.primaryPort,
-      aliasPorts,
-    });
-
-    const primaryAliases = args.explicitAliases
-      .filter((a) => !primaryPort || a.port === primaryPort)
-      .map((a) => a.name);
-    const allAliasNames = [
-      ...new Set([
-        ...primaryAliases,
-        ...args.explicitAliases.map((a) => a.name),
-      ]),
-    ];
-
-    const { urls, primaryUrl } = buildUrls({
-      aliases: primaryAliases.length > 0 ? primaryAliases : allAliasNames,
-      primaryPort,
+      knownPorts: args.envPorts.allPorts,
+      explicitAliases: args.explicitAliases,
       domain,
     });
 
