@@ -302,6 +302,30 @@ actor MPMClient {
         }
     }
 
+    func setAutoStopIdle(
+        machine: MachineConfig,
+        localMachineName: String,
+        autoStopIdle: AutoStopIdle
+    ) async throws {
+        let token = try loadToken()
+        let base = try baseURL(for: machine, localMachineName: localMachineName)
+        guard let url = URL(string: "\(base)/api/settings") else {
+            throw MPMClientError.invalidURL("\(base)/api/settings")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.timeoutInterval = 10
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["autoStopIdle": autoStopIdle.rawValue])
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let msg = parseErrorMessage(from: data) ?? "Failed to update auto-stop setting"
+            throw MPMClientError.serverError(msg)
+        }
+    }
+
     func streamLogs(
         machine: MachineConfig,
         localMachineName: String,

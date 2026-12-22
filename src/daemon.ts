@@ -1,18 +1,32 @@
 import { timingSafeEqual } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { checkCaddyHealth, localMachineDomain, reloadCaddy } from "./caddy.ts";
 import {
+  ACCESS_LOG_PATH,
   applyAliasRename,
+  CADDYFILE_PATH,
   loadAliases,
   loadConfig,
   requireApiToken,
   saveAliases,
+  saveConfig,
   validateAliasName,
+  validateAutoStopIdle,
   validatePort,
 } from "./config.ts";
 import { discoverMachineProjects } from "./discovery.ts";
+import { CaddyAccessLogTailer, findIdleManagedPaths } from "./idleStop.ts";
 import { ProcessManager } from "./processManager.ts";
-import type { AliasEntry, LogLine, LogsResponse, MachineStateResponse } from "./types.ts";
+import {
+  AUTO_STOP_IDLE_MS,
+  type AliasEntry,
+  type LogLine,
+  type LogsResponse,
+  type MachineStateResponse,
+} from "./types.ts";
+
+const IDLE_SWEEP_INTERVAL_MS = 60_000;
 
 function tokensEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a);
@@ -39,7 +53,9 @@ export async function runDaemon(): Promise<void> {
   const token = requireApiToken();
   const initialConfig = loadConfig();
   const processManager = new ProcessManager();
+  const accessLogTailer = new CaddyAccessLogTailer(ACCESS_LOG_PATH);
   const startedAtMs = Date.now();
+  let sweepingIdle = false;
 
   const isAuthorized = (req: Request): boolean => {
     const auth = req.headers.get("authorization");
@@ -100,6 +116,7 @@ export async function runDaemon(): Promise<void> {
               caddyRunning: caddyHealth.running,
               caddyError: caddyHealth.error,
               uptimeSec: Math.floor((Date.now() - startedAtMs) / 1000),
+              autoStopIdle: config.autoStopIdle,
             },
             projects: discovered.projects,
             aliases,
@@ -263,6 +280,20 @@ export async function runDaemon(): Promise<void> {
           }
         }
 
+        if (url.pathname === "/api/settings" && req.method === "GET") {
+          return json({ autoStopIdle: config.autoStopIdle });
+        }
+
+        if (url.pathname === "/api/settings" && req.method === "PUT") {
+          const body = (await req.json()) as { autoStopIdle?: string };
+          if (typeof body.autoStopIdle !== "string") {
+            return errorJson("Missing required field: autoStopIdle");
+          }
+          const autoStopIdle = validateAutoStopIdle(body.autoStopIdle);
+          saveConfig({ ...config, autoStopIdle });
+          return json({ ok: true, autoStopIdle });
+        }
+
         if (url.pathname === "/api/caddy/reload" && req.method === "POST") {
           const result = await reloadCaddy(
             config,
@@ -280,7 +311,61 @@ export async function runDaemon(): Promise<void> {
     },
   });
 
+  const sweepIdleServers = async () => {
+    if (sweepingIdle) return;
+    sweepingIdle = true;
+    try {
+      const lastRequestByLabel = accessLogTailer.poll();
+      const config = loadConfig();
+      const timeoutMs = AUTO_STOP_IDLE_MS[config.autoStopIdle];
+      const runningManaged = processManager.getRunningActivity();
+      if (timeoutMs === null || runningManaged.length === 0) return;
+
+      const discovered = discoverMachineProjects({
+        config,
+        aliases: loadAliases(),
+        managed: processManager.getManagedMap(),
+        domain: localMachineDomain(config),
+      });
+      const idleTargets = findIdleManagedPaths({
+        managed: runningManaged,
+        projects: discovered.projects,
+        lastRequestByLabel,
+        timeoutMs,
+        nowMs: Date.now(),
+      });
+      for (const target of idleTargets) {
+        const idleMin = Math.round(target.idleMs / 60_000);
+        process.stderr.write(
+          `${new Date().toISOString()} mpm-daemon auto-stopping idle server ${target.path} (idle ${idleMin}m >= ${config.autoStopIdle})\n`,
+        );
+        await processManager.stop(
+          target.path,
+          config.daemonPort,
+          `Auto-stopping after ${config.autoStopIdle} idle`,
+        );
+      }
+    } catch (error) {
+      process.stderr.write(
+        `${new Date().toISOString()} mpm-daemon idle sweep error: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    } finally {
+      sweepingIdle = false;
+    }
+  };
+
+  const idleTimer = setInterval(() => void sweepIdleServers(), IDLE_SWEEP_INTERVAL_MS);
+
+  // Ensure Caddy has the access log snippet enabled so proxy traffic counts as activity.
+  const currentCaddyfile = existsSync(CADDYFILE_PATH)
+    ? readFileSync(CADDYFILE_PATH, "utf8")
+    : "";
+  if (!currentCaddyfile.includes("mpm_access_log")) {
+    void reloadCaddy(initialConfig, loadAliases(), Boolean(process.env.CLOUDFLARE_API_TOKEN));
+  }
+
   const shutdown = async () => {
+    clearInterval(idleTimer);
     await processManager.stopAll(initialConfig.daemonPort);
     server.stop(true);
     process.exit(0);

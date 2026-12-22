@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import path from "node:path";
-import type { AliasEntry, MachineConfig, MpmConfig } from "./types.ts";
+import {
+  AUTO_STOP_IDLE_OPTIONS,
+  DEFAULT_AUTO_STOP_IDLE,
+  type AliasEntry,
+  type AutoStopIdle,
+  type MachineConfig,
+  type MpmConfig,
+} from "./types.ts";
 
 export const DEFAULT_DAEMON_PORT = 42_990;
 export const REPO_ROOT = path.resolve(import.meta.dir, "..");
@@ -12,6 +19,7 @@ export const CADDYFILE_PATH = path.join(CONFIG_DIR, "Caddyfile");
 export const DATA_DIR = path.join(homedir(), ".local", "share", "mac-project-manager");
 export const CADDY_BIN_PATH = path.join(DATA_DIR, "bin", "caddy");
 export const LOGS_DIR = path.join(homedir(), "Library", "Logs", "mac-project-manager");
+export const ACCESS_LOG_PATH = path.join(LOGS_DIR, "access.log");
 export const PROJECT_LOGS_DIR = path.join(LOGS_DIR, "projects");
 
 export const DAEMON_LAUNCHD_LABEL = "dev.stefan.mac-project-manager.daemon";
@@ -43,6 +51,17 @@ export function sanitizeMachineName(raw: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+export function validateAutoStopIdle(raw: string): AutoStopIdle {
+  const normalized = raw.trim().toLowerCase().replace(/\s+/g, "");
+  if (normalized === "3days" || normalized === "3day") return "3d";
+  if ((AUTO_STOP_IDLE_OPTIONS as readonly string[]).includes(normalized)) {
+    return normalized as AutoStopIdle;
+  }
+  throw new Error(
+    `Invalid autoStopIdle "${raw}". Expected one of: ${AUTO_STOP_IDLE_OPTIONS.join(", ")}.`,
+  );
+}
+
 export function defaultConfig(): MpmConfig {
   const name = sanitizeMachineName(hostname()) || "mac";
   return {
@@ -51,6 +70,7 @@ export function defaultConfig(): MpmConfig {
     codeDirs: [path.join(homedir(), "code")],
     machines: [{ name, daemonPort: DEFAULT_DAEMON_PORT }],
     projectCommands: {},
+    autoStopIdle: DEFAULT_AUTO_STOP_IDLE,
   };
 }
 
@@ -67,6 +87,14 @@ export function loadConfig(): MpmConfig {
           daemonPort: m.daemonPort ?? DEFAULT_DAEMON_PORT,
         }))
       : [{ name: machineName, domain: parsed.baseDomain ? `${machineName}.${parsed.baseDomain}` : undefined, daemonPort }];
+  let autoStopIdle: AutoStopIdle = DEFAULT_AUTO_STOP_IDLE;
+  if (typeof parsed.autoStopIdle === "string") {
+    try {
+      autoStopIdle = validateAutoStopIdle(parsed.autoStopIdle);
+    } catch {
+      autoStopIdle = DEFAULT_AUTO_STOP_IDLE;
+    }
+  }
   return {
     machineName,
     baseDomain: parsed.baseDomain,
@@ -75,6 +103,7 @@ export function loadConfig(): MpmConfig {
     machines,
     projectCommands: parsed.projectCommands ?? {},
     ...(parsed.extraHosts ? { extraHosts: parsed.extraHosts } : {}),
+    autoStopIdle,
   };
 }
 

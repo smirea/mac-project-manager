@@ -16,11 +16,18 @@ import {
   saveAliases,
   saveConfig,
   validateAliasName,
+  validateAutoStopIdle,
   validatePort,
 } from "./config.ts";
 import { runDaemon } from "./daemon.ts";
 import { runSetup, uninstallLaunchAgents } from "./setup.ts";
-import type { MachineConfig, MachineSnapshot, ProjectState, ServerTarget } from "./types.ts";
+import {
+  AUTO_STOP_IDLE_OPTIONS,
+  type MachineConfig,
+  type MachineSnapshot,
+  type ProjectState,
+  type ServerTarget,
+} from "./types.ts";
 
 interface ResolvedTarget {
   machine: MachineConfig;
@@ -113,7 +120,11 @@ function formatStatus(snapshots: MachineSnapshot[], runningOnly: boolean): strin
 
     const caddyTag = snap.state.machine.caddyRunning ? "caddy ok" : "caddy DOWN";
     const latency = snap.latencyMs !== undefined ? `${snap.latencyMs}ms` : "";
-    lines.push(`\n● ${label}${domain}  [${caddyTag}${latency ? `, ${latency}` : ""}]`);
+    const autoStop = snap.state.machine.autoStopIdle
+      ? `idle-stop ${snap.state.machine.autoStopIdle}`
+      : "";
+    const meta = [caddyTag, autoStop, latency].filter(Boolean).join(", ");
+    lines.push(`\n● ${label}${domain}  [${meta}]`);
 
     const projects = runningOnly
       ? snap.state.projects.filter((p) => p.running || p.worktrees.some((w) => w.running))
@@ -732,6 +743,42 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
     .command("daemon", "Run the mpm HTTP/SSE daemon in the foreground", {}, async () => {
       await runDaemon();
     })
+    .command(
+      "auto-stop [duration]",
+      `Get or set idle auto-stop timeout (${AUTO_STOP_IDLE_OPTIONS.join(", ")})`,
+      (y) =>
+        y
+          .positional("duration", {
+            type: "string",
+            describe: `Idle timeout (${AUTO_STOP_IDLE_OPTIONS.join(", ")})`,
+          })
+          .option("machine", {
+            alias: "m",
+            type: "string",
+            describe: "Target machine name, 'local', or 'all' (default: local)",
+          }),
+      async (args) => {
+        const config = loadConfig();
+        const client = new MpmClient(config);
+        const selector = args.machine ?? "local";
+        if (!args.duration) {
+          const snaps = await client.fetchAllStates(selector);
+          for (const snap of snaps) {
+            const value = snap.reachable
+              ? (snap.state?.machine.autoStopIdle ?? "unknown")
+              : `OFFLINE (${snap.error})`;
+            console.log(`${snap.config.name.padEnd(16)} ${value}`);
+          }
+          return;
+        }
+        const validated = validateAutoStopIdle(args.duration);
+        const machines = client.resolveMachines(selector);
+        for (const machine of machines) {
+          const res = await client.setAutoStopIdle(machine, validated);
+          console.log(`${machine.name.padEnd(16)} auto-stop -> ${res.autoStopIdle}`);
+        }
+      },
+    )
     .command(
       "app",
       "Build (if needed) and launch the MacProjectManager menu bar app",

@@ -1,5 +1,25 @@
 import Foundation
 
+enum AutoStopIdle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case twoHours = "2h"
+    case twelveHours = "12h"
+    case twentyFourHours = "24h"
+    case threeDays = "3d"
+    case never = "never"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .twoHours: return "2h"
+        case .twelveHours: return "12h"
+        case .twentyFourHours: return "24h"
+        case .threeDays: return "3 days"
+        case .never: return "Never"
+        }
+    }
+}
+
 struct MachineConfig: Codable, Identifiable, Hashable, Sendable {
     var id: String { name }
     let name: String
@@ -119,6 +139,7 @@ struct MachineInfo: Codable, Sendable {
     let caddyRunning: Bool
     let caddyError: String?
     let uptimeSec: Int
+    let autoStopIdle: AutoStopIdle?
 }
 
 struct MachineStateResponse: Codable, Sendable {

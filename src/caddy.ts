@@ -2,10 +2,12 @@ import { chmodSync, existsSync, mkdirSync, renameSync, writeFileSync } from "nod
 import { homedir } from "node:os";
 import path from "node:path";
 import {
+  ACCESS_LOG_PATH,
   CADDY_BIN_PATH,
   CADDYFILE_PATH,
   CONFIG_DIR,
   DEFAULT_DAEMON_PORT,
+  LOGS_DIR,
 } from "./config.ts";
 import type { AliasEntry, MpmConfig } from "./types.ts";
 
@@ -20,6 +22,7 @@ export interface RenderCaddyfileOptions {
   aliases: AliasEntry[];
   useCloudflareTls: boolean;
   extraHosts?: Record<string, string>;
+  accessLogPath?: string;
 }
 
 export function subdomainLabelIndex(domain: string): number {
@@ -27,7 +30,7 @@ export function subdomainLabelIndex(domain: string): number {
 }
 
 export function renderCaddyfile(options: RenderCaddyfileOptions): string {
-  const { domain, daemonPort, aliases, useCloudflareTls, extraHosts } = options;
+  const { domain, daemonPort, aliases, useCloudflareTls, extraHosts, accessLogPath } = options;
   const sortedAliases = [...aliases].sort((a, b) => a.name.localeCompare(b.name));
 
   const mapLines: string[] = [
@@ -52,6 +55,21 @@ export function renderCaddyfile(options: RenderCaddyfileOptions): string {
       "\t}",
       "}",
     ].join("\n"),
+    ...(accessLogPath
+      ? [
+          [
+            "(mpm_access_log) {",
+            "\tlog {",
+            `\t\toutput file ${JSON.stringify(accessLogPath)} {`,
+            "\t\t\troll_size 5mb",
+            "\t\t\troll_keep 1",
+            "\t\t}",
+            "\t\tformat json",
+            "\t}",
+            "}",
+          ].join("\n"),
+        ]
+      : []),
     [
       "(mpm_routes) {",
       "\tmap {args[0]} {upstream} {",
@@ -76,6 +94,7 @@ export function renderCaddyfile(options: RenderCaddyfileOptions): string {
     blocks.push(
       [
         `*.${domain} {`,
+        ...(accessLogPath ? ["\timport mpm_access_log"] : []),
         "\ttls {",
         "\t\tdns cloudflare {env.CLOUDFLARE_API_TOKEN}",
         "\t\tresolvers 1.1.1.1 1.0.0.1",
@@ -112,6 +131,7 @@ export function renderCaddyfile(options: RenderCaddyfileOptions): string {
     ].join("\n"),
     [
       "https:// {",
+      ...(accessLogPath ? ["\timport mpm_access_log"] : []),
       "\ttls internal {",
       "\t\ton_demand",
       "\t}",
@@ -143,6 +163,7 @@ export function writeCaddyfile(
   aliases: AliasEntry[],
   useCloudflareTls = true,
 ): string {
+  mkdirSync(LOGS_DIR, { recursive: true });
   const domain = localMachineDomain(config);
   const content = renderCaddyfile({
     domain,
@@ -150,6 +171,7 @@ export function writeCaddyfile(
     aliases,
     useCloudflareTls: Boolean(domain && useCloudflareTls),
     extraHosts: config.extraHosts,
+    accessLogPath: ACCESS_LOG_PATH,
   });
   mkdirSync(CONFIG_DIR, { recursive: true });
   const tmpPath = `${CADDYFILE_PATH}.tmp`;

@@ -11,6 +11,7 @@ import {
   scanListeningPorts,
   type ManagedProcessInfo,
 } from "./discovery.ts";
+import type { ManagedActivity } from "./idleStop.ts";
 import type { LogLine, MpmConfig, ServerStatus } from "./types.ts";
 
 const MAX_BUFFER_LINES = 2_000;
@@ -23,6 +24,8 @@ interface ManagedEntry {
   pid: number;
   status: ServerStatus;
   startedAt: string;
+  startedAtMs: number;
+  lastOutputAtMs: number;
   exitCode: number | null;
   seq: number;
   lines: LogLine[];
@@ -80,6 +83,20 @@ export class ProcessManager {
     return map;
   }
 
+  getRunningActivity(): ManagedActivity[] {
+    const running: ManagedActivity[] = [];
+    for (const entry of this.entries.values()) {
+      if (!entry.proc || (entry.status !== "running" && entry.status !== "starting")) continue;
+      running.push({
+        path: entry.path,
+        startedAtMs: entry.startedAtMs,
+        lastOutputAtMs: entry.lastOutputAtMs,
+        hasSubscribers: entry.subscribers.size > 0,
+      });
+    }
+    return running;
+  }
+
   getLogs(targetPath: string, limit = 200): {
     managed: boolean;
     running: boolean;
@@ -129,6 +146,8 @@ export class ProcessManager {
         pid: 0,
         status: "stopped",
         startedAt: "",
+        startedAtMs: 0,
+        lastOutputAtMs: 0,
         exitCode: null,
         seq: 0,
         lines: [],
@@ -201,13 +220,16 @@ export class ProcessManager {
     );
 
     const subscribers = existing?.subscribers ?? new Set<(line: LogLine) => void>();
+    const nowMs = Date.now();
     const entry: ManagedEntry = {
       path: normalized,
       command,
       proc,
       pid: proc.pid,
       status: "running",
-      startedAt: new Date().toISOString(),
+      startedAt: new Date(nowMs).toISOString(),
+      startedAtMs: nowMs,
+      lastOutputAtMs: nowMs,
       exitCode: null,
       seq: existing?.seq ?? 0,
       lines: [],
@@ -235,7 +257,11 @@ export class ProcessManager {
     return { pid: proc.pid, command };
   }
 
-  async stop(targetPath: string, daemonPort: number): Promise<{ stoppedPids: number[] }> {
+  async stop(
+    targetPath: string,
+    daemonPort: number,
+    reason?: string,
+  ): Promise<{ stoppedPids: number[] }> {
     const normalized = safeRealpath(targetPath);
     const stoppedPids: number[] = [];
 
@@ -244,7 +270,11 @@ export class ProcessManager {
       const proc = entry.proc;
       const pid = entry.pid;
       entry.status = "stopping";
-      this.pushLine(entry, "system", `Stopping process group ${pid}...`);
+      this.pushLine(
+        entry,
+        "system",
+        reason ? `${reason}; stopping process group ${pid}...` : `Stopping process group ${pid}...`,
+      );
       killGroup(pid, "SIGTERM");
       stoppedPids.push(pid);
 
@@ -377,9 +407,13 @@ export class ProcessManager {
   }
 
   private pushLine(entry: ManagedEntry, stream: LogLine["stream"], text: string): void {
+    const nowMs = Date.now();
+    if (stream === "stdout" || stream === "stderr") {
+      entry.lastOutputAtMs = nowMs;
+    }
     const line: LogLine = {
       seq: ++entry.seq,
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(nowMs).toISOString(),
       stream,
       text,
     };

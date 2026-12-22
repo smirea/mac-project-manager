@@ -1,3 +1,23 @@
+export type AutoStopIdle = "2h" | "12h" | "24h" | "3d" | "never";
+
+export const AUTO_STOP_IDLE_OPTIONS: readonly AutoStopIdle[] = [
+  "2h",
+  "12h",
+  "24h",
+  "3d",
+  "never",
+] as const;
+
+export const DEFAULT_AUTO_STOP_IDLE: AutoStopIdle = "2h";
+
+export const AUTO_STOP_IDLE_MS: Record<AutoStopIdle, number | null> = {
+  "2h": 2 * 60 * 60_000,
+  "12h": 12 * 60 * 60_000,
+  "24h": 24 * 60 * 60_000,
+  "3d": 3 * 24 * 60 * 60_000,
+  never: null,
+};
+
 export interface MachineConfig {
   name: string;
   domain?: string;
@@ -13,6 +33,7 @@ export interface MpmConfig {
   machines: MachineConfig[];
   projectCommands: Record<string, string>;
   extraHosts?: Record<string, string>;
+  autoStopIdle: AutoStopIdle;
 }
 
 export interface AliasEntry {
@@ -69,6 +90,7 @@ export interface MachineInfo {
   caddyRunning: boolean;
   caddyError?: string;
   uptimeSec: number;
+  autoStopIdle: AutoStopIdle;
 }
 
 export interface MachineStateResponse {

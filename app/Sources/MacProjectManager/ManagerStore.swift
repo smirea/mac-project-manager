@@ -81,6 +81,10 @@ final class ManagerStore: ObservableObject {
             ?? snapshots.first
     }
 
+    var currentAutoStopIdle: AutoStopIdle {
+        currentSnapshot?.state?.machine.autoStopIdle ?? .twoHours
+    }
+
     var totalRunningCount: Int {
         snapshots.reduce(0) { sum, snap in
             guard let projects = snap.state?.projects else { return sum }
@@ -365,6 +369,21 @@ final class ManagerStore: ObservableObject {
         } catch {
             launchAtLogin = LoginItemController.isEnabled
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func setAutoStopIdle(_ value: AutoStopIdle) async {
+        guard let machine = currentSnapshot?.config else { return }
+        do {
+            try await client.setAutoStopIdle(
+                machine: machine,
+                localMachineName: localMachineName,
+                autoStopIdle: value
+            )
+            showNotice("Auto-stop \(value.label) on \(machine.name)")
+            await refresh()
+        } catch {
+            errorMessage = "Auto-stop update failed: \(error.localizedDescription)"
         }
     }
 

@@ -1,6 +1,7 @@
 import { machineBaseUrl, requireApiToken } from "./config.ts";
 import type {
   AliasEntry,
+  AutoStopIdle,
   LogLine,
   LogsResponse,
   MachineConfig,
@@ -212,6 +213,26 @@ export class MpmClient {
       ok: boolean;
       removed: boolean;
       caddy?: { reloaded: boolean; error?: string };
+      error?: string;
+    };
+    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+    return data;
+  }
+
+  async setAutoStopIdle(
+    machine: MachineConfig,
+    autoStopIdle: AutoStopIdle,
+  ): Promise<{ ok: boolean; autoStopIdle: AutoStopIdle }> {
+    const baseUrl = machineBaseUrl(machine, this.config.machineName);
+    const res = await fetch(`${baseUrl}/api/settings`, {
+      method: "PUT",
+      headers: this.headers(),
+      body: JSON.stringify({ autoStopIdle }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const data = (await res.json()) as {
+      ok: boolean;
+      autoStopIdle: AutoStopIdle;
       error?: string;
     };
     if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);

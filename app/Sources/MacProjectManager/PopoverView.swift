@@ -329,6 +329,30 @@ struct PopoverView: View {
             .toggleStyle(.checkbox)
             .font(.caption)
 
+            if let snap = store.currentSnapshot, snap.reachable {
+                HStack(spacing: 4) {
+                    Text("Idle stop")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Picker(
+                        "",
+                        selection: Binding(
+                            get: { store.currentAutoStopIdle },
+                            set: { value in Task { await store.setAutoStopIdle(value) } }
+                        )
+                    ) {
+                        ForEach(AutoStopIdle.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+                .help("Auto-stop idle managed dev servers on \(snap.config.name)")
+            }
+
             if let notice = store.notice {
                 Text(notice)
                     .font(.caption2)
