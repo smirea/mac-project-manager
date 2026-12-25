@@ -425,11 +425,6 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
               const port = validatePort(args.port);
               const config = loadConfig();
               const machines = matchMachines(config, args.machine);
-
-              if (machines.length === 0) {
-                throw new Error(`Unknown machine "${args.machine}".`);
-              }
-
               const secrets = loadRepoSecrets();
               const client = secrets.MPM_API_TOKEN ? new MpmClient(config, secrets.MPM_API_TOKEN) : undefined;
 
@@ -738,7 +733,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
           return;
         }
         const validated = validateAutoStopIdle(args.duration);
-        const machines = client.resolveMachines(selector);
+        const machines = matchMachines(config, selector);
         for (const machine of machines) {
           const res = await client.setAutoStopIdle(machine, validated);
           console.log(`${machine.name.padEnd(16)} auto-stop -> ${res.autoStopIdle}`);

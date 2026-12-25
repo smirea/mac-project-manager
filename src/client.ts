@@ -15,11 +15,15 @@ const REMOTE_TIMEOUT_MS = 4_000;
 
 type CaddyReload = { reloaded: boolean; error?: string };
 
-/** The configured machines a `--machine` value selects, which is none for a name that is not configured. */
+/** The configured machines a `--machine` value selects. A name that is not configured is an error. */
 export function matchMachines(config: MpmConfig, selector?: string): MachineConfig[] {
   if (!selector || selector === "all") return config.machines;
   const name = selector === "local" ? config.machineName : selector;
-  return config.machines.filter((m) => m.name === name);
+  const machines = config.machines.filter((m) => m.name === name);
+  if (machines.length > 0) return machines;
+  if (selector === "local") throw new Error(`Local machine "${name}" not found in config.`);
+  const names = config.machines.map((m) => m.name).join(", ");
+  throw new Error(`Unknown machine "${selector}". Configured machines: ${names}`);
 }
 
 export class MpmClient {
@@ -38,14 +42,6 @@ export class MpmClient {
 
   private timeoutFor(machine: MachineConfig): number {
     return machine.name === this.config.machineName ? LOCAL_TIMEOUT_MS : REMOTE_TIMEOUT_MS;
-  }
-
-  resolveMachines(selector?: string): MachineConfig[] {
-    const machines = matchMachines(this.config, selector);
-    if (machines.length > 0 || !selector || selector === "all") return machines;
-    if (selector === "local") throw new Error(`Local machine "${this.config.machineName}" not found in config.`);
-    const names = this.config.machines.map((m) => m.name).join(", ");
-    throw new Error(`Unknown machine "${selector}". Configured machines: ${names}`);
   }
 
   async fetchState(machine: MachineConfig): Promise<MachineSnapshot> {
@@ -75,7 +71,7 @@ export class MpmClient {
   }
 
   async fetchAllStates(selector?: string): Promise<MachineSnapshot[]> {
-    const machines = this.resolveMachines(selector);
+    const machines = matchMachines(this.config, selector);
     return Promise.all(machines.map((m) => this.fetchState(m)));
   }
 
