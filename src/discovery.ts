@@ -125,18 +125,10 @@ export function detectStartCommand(dir: string, projectName: string, config: Mpm
   if (config.projectCommands[projectName]) return config.projectCommands[projectName];
   if (config.projectCommands[dir]) return config.projectCommands[dir];
 
-  const pkgPath = path.join(dir, "package.json");
-  if (!existsSync(pkgPath)) return undefined;
-  try {
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
-      scripts?: Record<string, string>;
-    };
-    if (pkg.scripts?.dev) return "bun run dev";
-    if (pkg.scripts?.["dev:web"]) return "bun run dev:web";
-    if (pkg.scripts?.start) return "bun run start";
-  } catch {
-    return undefined;
-  }
+  const pkg = readJsonSafe(path.join(dir, "package.json")) as { scripts?: Record<string, string> } | undefined;
+  if (pkg?.scripts?.dev) return "bun run dev";
+  if (pkg?.scripts?.["dev:web"]) return "bun run dev:web";
+  if (pkg?.scripts?.start) return "bun run start";
   return undefined;
 }
 
@@ -322,6 +314,17 @@ export function parseLsofListenOutput(output: string): { pid: number; command: s
   return results;
 }
 
+/** The working directory of each of these processes. */
+export function readCwds(pids: number[], env?: Record<string, string | undefined>): Map<number, string> {
+  if (pids.length === 0) return new Map();
+  const lsof = Bun.spawnSync(["/usr/sbin/lsof", "-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], {
+    stdout: "pipe",
+    stderr: "ignore",
+    env,
+  });
+  return parseLsofCwdOutput(lsof.stdout.toString("utf8"));
+}
+
 export function parseLsofCwdOutput(output: string): Map<number, string> {
   const cwds = new Map<number, string>();
   let pid = 0;
@@ -388,17 +391,13 @@ export function scanListeningPorts(daemonPort: number): {
   }
 
   const pids = [...new Set(rawListeners.map((r) => r.pid))];
-  const lsofCwd = Bun.spawnSync(
-    ["/usr/sbin/lsof", "-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")],
-    { stdout: "pipe", stderr: "ignore", env },
-  );
   const ps = Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid=,command="], {
     stdout: "pipe",
     stderr: "ignore",
     env,
   });
 
-  const cwds = parseLsofCwdOutput(lsofCwd.stdout.toString("utf8"));
+  const cwds = readCwds(pids, env);
   const psMap = parsePsOutput(ps.stdout.toString("utf8"));
 
   const processes = new Map<number, ProcessSnapshot>();
@@ -501,12 +500,7 @@ export function resolveTargetUrls(options: {
   ];
 
   // When actively listening, only use aliases routing to the live port so we never advertise a 502 URL.
-  const urlAliases =
-    listeningPorts.length > 0
-      ? primaryAliases
-      : primaryAliases.length > 0
-        ? primaryAliases
-        : aliases;
+  const urlAliases = listeningPorts.length > 0 || primaryAliases.length > 0 ? primaryAliases : aliases;
 
   const { urls, primaryUrl } = buildUrls({
     aliases: urlAliases,

@@ -13,6 +13,15 @@ import type {
 const LOCAL_TIMEOUT_MS = 2_000;
 const REMOTE_TIMEOUT_MS = 4_000;
 
+type CaddyReload = { reloaded: boolean; error?: string };
+
+/** The configured machines a `--machine` value selects, which is none for a name that is not configured. */
+export function matchMachines(config: MpmConfig, selector?: string): MachineConfig[] {
+  if (!selector || selector === "all") return config.machines;
+  const name = selector === "local" ? config.machineName : selector;
+  return config.machines.filter((m) => m.name === name);
+}
+
 export class MpmClient {
   private token: string;
 
@@ -32,18 +41,11 @@ export class MpmClient {
   }
 
   resolveMachines(selector?: string): MachineConfig[] {
-    if (!selector || selector === "all") return this.config.machines;
-    if (selector === "local") {
-      const local = this.config.machines.find((m) => m.name === this.config.machineName);
-      if (!local) throw new Error(`Local machine "${this.config.machineName}" not found in config.`);
-      return [local];
-    }
-    const found = this.config.machines.find((m) => m.name === selector);
-    if (!found) {
-      const names = this.config.machines.map((m) => m.name).join(", ");
-      throw new Error(`Unknown machine "${selector}". Configured machines: ${names}`);
-    }
-    return [found];
+    const machines = matchMachines(this.config, selector);
+    if (machines.length > 0 || !selector || selector === "all") return machines;
+    if (selector === "local") throw new Error(`Local machine "${this.config.machineName}" not found in config.`);
+    const names = this.config.machines.map((m) => m.name).join(", ");
+    throw new Error(`Unknown machine "${selector}". Configured machines: ${names}`);
   }
 
   async fetchState(machine: MachineConfig): Promise<MachineSnapshot> {
@@ -77,23 +79,31 @@ export class MpmClient {
     return Promise.all(machines.map((m) => this.fetchState(m)));
   }
 
-  async postAction(
+  private async request<T>(
+    machine: MachineConfig,
+    method: "POST" | "PUT" | "DELETE",
+    path: string,
+    body?: object,
+    timeoutMs = 10_000,
+  ): Promise<T> {
+    const baseUrl = machineBaseUrl(machine, this.config.machineName);
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: this.headers(),
+      body: body && JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = (await res.json()) as T & { error?: unknown };
+    if (!res.ok) throw new Error(String(data.error ?? `HTTP ${res.status}`));
+    return data;
+  }
+
+  postAction(
     machine: MachineConfig,
     endpoint: "/api/projects/start" | "/api/projects/stop" | "/api/projects/restart",
     body: { path: string; command?: string },
   ): Promise<Record<string, unknown>> {
-    const baseUrl = machineBaseUrl(machine, this.config.machineName);
-    const res = await fetch(`${baseUrl}${endpoint}`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const data = (await res.json()) as Record<string, unknown>;
-    if (!res.ok) {
-      throw new Error(String(data.error ?? `HTTP ${res.status}`));
-    }
-    return data;
+    return this.request(machine, "POST", endpoint, body, 15_000);
   }
 
   async fetchLogs(machine: MachineConfig, targetPath: string, lines = 200): Promise<LogsResponse> {
@@ -155,87 +165,28 @@ export class MpmClient {
     }
   }
 
-  async setAlias(
+  setAlias(
     machine: MachineConfig,
     name: string,
     port: number,
     projectPath?: string,
-  ): Promise<{ ok: boolean; alias: AliasEntry; caddy?: { reloaded: boolean; error?: string } }> {
-    const baseUrl = machineBaseUrl(machine, this.config.machineName);
-    const res = await fetch(`${baseUrl}/api/aliases/${encodeURIComponent(name)}`, {
-      method: "PUT",
-      headers: this.headers(),
-      body: JSON.stringify({ port, ...(projectPath ? { projectPath } : {}) }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const data = (await res.json()) as {
-      ok: boolean;
-      alias: AliasEntry;
-      caddy?: { reloaded: boolean; error?: string };
-      error?: string;
-    };
-    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-    return data;
+  ): Promise<{ ok: boolean; alias: AliasEntry; caddy?: CaddyReload }> {
+    const body = { port, ...(projectPath ? { projectPath } : {}) };
+    return this.request(machine, "PUT", `/api/aliases/${encodeURIComponent(name)}`, body);
   }
 
-  async renameAlias(
+  renameAlias(
     machine: MachineConfig,
     options: { oldName?: string; newName: string; port?: number; projectName?: string; projectPath?: string },
-  ): Promise<{ ok: boolean; alias: AliasEntry; caddy?: { reloaded: boolean; error?: string } }> {
-    const baseUrl = machineBaseUrl(machine, this.config.machineName);
-    const res = await fetch(`${baseUrl}/api/aliases/rename`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify(options),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const data = (await res.json()) as {
-      ok: boolean;
-      alias: AliasEntry;
-      caddy?: { reloaded: boolean; error?: string };
-      error?: string;
-    };
-    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-    return data;
+  ): Promise<{ ok: boolean; alias: AliasEntry; caddy?: CaddyReload }> {
+    return this.request(machine, "POST", "/api/aliases/rename", options);
   }
 
-  async removeAlias(
-    machine: MachineConfig,
-    name: string,
-  ): Promise<{ ok: boolean; removed: boolean; caddy?: { reloaded: boolean; error?: string } }> {
-    const baseUrl = machineBaseUrl(machine, this.config.machineName);
-    const res = await fetch(`${baseUrl}/api/aliases/${encodeURIComponent(name)}`, {
-      method: "DELETE",
-      headers: this.headers(),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const data = (await res.json()) as {
-      ok: boolean;
-      removed: boolean;
-      caddy?: { reloaded: boolean; error?: string };
-      error?: string;
-    };
-    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-    return data;
+  removeAlias(machine: MachineConfig, name: string): Promise<{ ok: boolean; removed: boolean; caddy?: CaddyReload }> {
+    return this.request(machine, "DELETE", `/api/aliases/${encodeURIComponent(name)}`);
   }
 
-  async setAutoStopIdle(
-    machine: MachineConfig,
-    autoStopIdle: AutoStopIdle,
-  ): Promise<{ ok: boolean; autoStopIdle: AutoStopIdle }> {
-    const baseUrl = machineBaseUrl(machine, this.config.machineName);
-    const res = await fetch(`${baseUrl}/api/settings`, {
-      method: "PUT",
-      headers: this.headers(),
-      body: JSON.stringify({ autoStopIdle }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const data = (await res.json()) as {
-      ok: boolean;
-      autoStopIdle: AutoStopIdle;
-      error?: string;
-    };
-    if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
-    return data;
+  setAutoStopIdle(machine: MachineConfig, autoStopIdle: AutoStopIdle): Promise<{ ok: boolean; autoStopIdle: AutoStopIdle }> {
+    return this.request(machine, "PUT", "/api/settings", { autoStopIdle });
   }
 }

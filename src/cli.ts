@@ -4,7 +4,7 @@ import path from "node:path";
 import yargs from "yargs";
 import { hideBin } from "yargs/helpers";
 import { nextAvailablePort, reloadCaddy } from "./caddy.ts";
-import { MpmClient } from "./client.ts";
+import { matchMachines, MpmClient } from "./client.ts";
 import {
   applyAliasRename,
   DEFAULT_DAEMON_PORT,
@@ -184,6 +184,22 @@ function formatLogLine(line: { timestamp: string; stream: string; text: string }
   return `[${time} ${tag}] ${line.text}`;
 }
 
+/** The project or worktree a command names, and the client that reaches its machine. */
+async function resolveTarget(
+  args: { project: string; machine?: string; worktree?: string },
+  { preferRunning }: { preferRunning: boolean },
+) {
+  const config = loadConfig();
+  const client = new MpmClient(config);
+  const snapshots = await client.fetchAllStates(args.machine);
+  const resolved = matchTargetInSnapshots(snapshots, args.project, {
+    worktree: args.worktree,
+    preferRunning,
+    localMachineName: config.machineName,
+  });
+  return { client, resolved };
+}
+
 export async function runCli(argv: string[] = hideBin(process.argv)): Promise<void> {
   await yargs(argv)
     .scriptName("mpm")
@@ -227,14 +243,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
           .option("worktree", { alias: "w", type: "string", describe: "Worktree branch, dir, or port" })
           .option("cmd", { type: "string", describe: "Override start command" }),
       async (args) => {
-        const config = loadConfig();
-        const client = new MpmClient(config);
-        const snapshots = await client.fetchAllStates(args.machine);
-        const resolved = matchTargetInSnapshots(snapshots, args.project, {
-          worktree: args.worktree,
-          preferRunning: false,
-          localMachineName: config.machineName,
-        });
+        const { client, resolved } = await resolveTarget(args, { preferRunning: false });
         const res = await client.postAction(resolved.machine, "/api/projects/start", {
           path: resolved.target.path,
           command: args.cmd,
@@ -253,14 +262,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
           .option("machine", { alias: "m", type: "string" })
           .option("worktree", { alias: "w", type: "string" }),
       async (args) => {
-        const config = loadConfig();
-        const client = new MpmClient(config);
-        const snapshots = await client.fetchAllStates(args.machine);
-        const resolved = matchTargetInSnapshots(snapshots, args.project, {
-          worktree: args.worktree,
-          preferRunning: true,
-          localMachineName: config.machineName,
-        });
+        const { client, resolved } = await resolveTarget(args, { preferRunning: true });
         const res = await client.postAction(resolved.machine, "/api/projects/stop", {
           path: resolved.target.path,
         });
@@ -282,14 +284,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
           .option("worktree", { alias: "w", type: "string" })
           .option("cmd", { type: "string" }),
       async (args) => {
-        const config = loadConfig();
-        const client = new MpmClient(config);
-        const snapshots = await client.fetchAllStates(args.machine);
-        const resolved = matchTargetInSnapshots(snapshots, args.project, {
-          worktree: args.worktree,
-          preferRunning: true,
-          localMachineName: config.machineName,
-        });
+        const { client, resolved } = await resolveTarget(args, { preferRunning: true });
         const res = await client.postAction(resolved.machine, "/api/projects/restart", {
           path: resolved.target.path,
           command: args.cmd,
@@ -310,14 +305,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
           .option("follow", { alias: "f", type: "boolean", default: false })
           .option("lines", { alias: "n", type: "number", default: 100 }),
       async (args) => {
-        const config = loadConfig();
-        const client = new MpmClient(config);
-        const snapshots = await client.fetchAllStates(args.machine);
-        const resolved = matchTargetInSnapshots(snapshots, args.project, {
-          worktree: args.worktree,
-          preferRunning: true,
-          localMachineName: config.machineName,
-        });
+        const { client, resolved } = await resolveTarget(args, { preferRunning: true });
 
         if (args.follow) {
           const ac = new AbortController();
@@ -359,14 +347,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
           .option("worktree", { alias: "w", type: "string" })
           .option("local", { type: "boolean", default: false, describe: "Prefer .localhost URL" }),
       async (args) => {
-        const config = loadConfig();
-        const client = new MpmClient(config);
-        const snapshots = await client.fetchAllStates(args.machine);
-        const resolved = matchTargetInSnapshots(snapshots, args.project, {
-          worktree: args.worktree,
-          preferRunning: true,
-          localMachineName: config.machineName,
-        });
+        const { resolved } = await resolveTarget(args, { preferRunning: true });
         const url = args.local
           ? resolved.target.urls.find((u) => u.endsWith(".localhost")) ?? resolved.target.primaryUrl
           : resolved.target.primaryUrl;
@@ -443,12 +424,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
               const name = validateAliasName(args.name);
               const port = validatePort(args.port);
               const config = loadConfig();
-              const machines =
-                args.machine === "all"
-                  ? config.machines
-                  : args.machine === "local"
-                    ? config.machines.filter((m) => m.name === config.machineName)
-                    : config.machines.filter((m) => m.name === args.machine);
+              const machines = matchMachines(config, args.machine);
 
               if (machines.length === 0) {
                 throw new Error(`Unknown machine "${args.machine}".`);
@@ -518,12 +494,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
                 args.projectName ??
                 localPrev?.projectName ??
                 (localPrev?.projectPath ? path.basename(localPrev.projectPath) : undefined);
-              const machines =
-                args.machine === "all"
-                  ? config.machines
-                  : args.machine === "local"
-                    ? config.machines.filter((m) => m.name === config.machineName)
-                    : config.machines.filter((m) => m.name === args.machine);
+              const machines = matchMachines(config, args.machine);
 
               for (const machine of machines) {
                 if (machine.name === config.machineName) {
@@ -580,12 +551,7 @@ export async function runCli(argv: string[] = hideBin(process.argv)): Promise<vo
               const config = loadConfig();
               const secrets = loadRepoSecrets();
               const client = secrets.MPM_API_TOKEN ? new MpmClient(config, secrets.MPM_API_TOKEN) : undefined;
-              const machines =
-                args.machine === "all"
-                  ? config.machines
-                  : args.machine === "local"
-                    ? config.machines.filter((m) => m.name === config.machineName)
-                    : config.machines.filter((m) => m.name === args.machine);
+              const machines = matchMachines(config, args.machine);
 
               for (const machine of machines) {
                 if (machine.name === config.machineName) {

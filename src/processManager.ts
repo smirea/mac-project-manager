@@ -6,7 +6,7 @@ import { allowedViteHosts, PROJECT_LOGS_DIR, STANDARD_PATH } from "./config.ts";
 import {
   detectStartCommand,
   isPathInside,
-  parseLsofCwdOutput,
+  readCwds,
   safeRealpath,
   scanListeningPorts,
   type ManagedProcessInfo,
@@ -246,11 +246,7 @@ export class ProcessManager {
       if (this.entries.get(normalized)?.proc !== proc) return;
       entry.proc = undefined;
       entry.exitCode = code;
-      if (entry.status !== "stopping") {
-        entry.status = code === 0 ? "stopped" : "crashed";
-      } else {
-        entry.status = "stopped";
-      }
+      entry.status = entry.status === "stopping" || code === 0 ? "stopped" : "crashed";
       this.pushLine(entry, "system", `Process exited with code ${code}`);
     });
 
@@ -307,15 +303,7 @@ export class ProcessManager {
         cursor = parent.ppid;
       }
     }
-    const ancestorCwds =
-      ancestorCandidates.size > 0
-        ? parseLsofCwdOutput(
-            Bun.spawnSync(
-              ["/usr/sbin/lsof", "-a", "-d", "cwd", "-Fpn", "-p", [...ancestorCandidates].join(",")],
-              { stdout: "pipe", stderr: "ignore" },
-            ).stdout.toString("utf8"),
-          )
-        : new Map<number, string>();
+    const ancestorCwds = readCwds([...ancestorCandidates]);
 
     const externalPids = new Set<number>();
     for (const listener of matchingListeners) {

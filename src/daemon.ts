@@ -94,17 +94,13 @@ export async function runDaemon(): Promise<void> {
 
         if (url.pathname === "/api/state" && req.method === "GET") {
           const aliases = loadAliases();
-          const [caddyHealth, discovered] = await Promise.all([
-            checkCaddyHealth(),
-            Promise.resolve(
-              discoverMachineProjects({
-                config,
-                aliases,
-                managed: processManager.getManagedMap(),
-                domain,
-              }),
-            ),
-          ]);
+          const caddyHealth = await checkCaddyHealth();
+          const discovered = discoverMachineProjects({
+            config,
+            aliases,
+            managed: processManager.getManagedMap(),
+            domain,
+          });
           const localMachine = config.machines.find((m) => m.name === config.machineName);
           const payload: MachineStateResponse = {
             machine: {
@@ -165,6 +161,16 @@ export async function runDaemon(): Promise<void> {
           const encoder = new TextEncoder();
           let unsubscribe: (() => void) | undefined;
           let heartbeat: ReturnType<typeof setInterval> | undefined;
+          const cleanup = () => {
+            if (heartbeat) {
+              clearInterval(heartbeat);
+              heartbeat = undefined;
+            }
+            if (unsubscribe) {
+              unsubscribe();
+              unsubscribe = undefined;
+            }
+          };
 
           const stream = new ReadableStream<Uint8Array>({
             start(controller) {
@@ -183,22 +189,9 @@ export async function runDaemon(): Promise<void> {
                 }
               }, 20_000);
 
-              const cleanup = () => {
-                if (heartbeat) {
-                  clearInterval(heartbeat);
-                  heartbeat = undefined;
-                }
-                if (unsubscribe) {
-                  unsubscribe();
-                  unsubscribe = undefined;
-                }
-              };
               req.signal.addEventListener("abort", cleanup, { once: true });
             },
-            cancel() {
-              if (heartbeat) clearInterval(heartbeat);
-              if (unsubscribe) unsubscribe();
-            },
+            cancel: cleanup,
           });
 
           return new Response(stream, {
