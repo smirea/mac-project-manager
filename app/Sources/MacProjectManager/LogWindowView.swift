@@ -118,12 +118,6 @@ struct LogWindowView: View {
     @ObservedObject var viewModel: LogStreamViewModel
     @Environment(\.colorScheme) private var colorScheme
 
-    private var linkColor: Color {
-        colorScheme == .dark
-            ? Color(red: 0.56, green: 0.86, blue: 1.0)
-            : Color(red: 0.0, green: 0.38, blue: 0.78)
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             toolbar
@@ -210,7 +204,7 @@ struct LogWindowView: View {
                         } label: {
                             Text(url.replacingOccurrences(of: "https://", with: ""))
                                 .font(.caption.weight(.medium))
-                                .foregroundStyle(linkColor)
+                                .foregroundStyle(activeURLColor(for: colorScheme))
                         }
                         .buttonStyle(.plain)
                     }

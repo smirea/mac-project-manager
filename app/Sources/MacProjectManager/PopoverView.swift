@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-private func activeURLColor(for colorScheme: ColorScheme) -> Color {
+func activeURLColor(for colorScheme: ColorScheme) -> Color {
     colorScheme == .dark
         ? Color(red: 0.56, green: 0.86, blue: 1.0)
         : Color(red: 0.0, green: 0.38, blue: 0.78)
@@ -738,16 +738,6 @@ private struct TargetRowContent: View {
         store.isStarred(target.name)
     }
 
-    private var portLabel: String? {
-        if !target.ports.isEmpty {
-            return ":\(target.ports.map(String.init).joined(separator: ","))"
-        }
-        if let port = target.configuredPort {
-            return ":\(String(port))"
-        }
-        return nil
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 7) {
@@ -804,63 +794,95 @@ private struct TargetRowContent: View {
                                     port: port,
                                     projectName: isConfiguredPrimary ? target.name : nil,
                                     projectPath: target.path,
-                                    allowPortEdit: false,
                                     syncAllMachines: isConfiguredPrimary
                                 )
                             }
                         }
 
-                        if target.running {
-                            ActionIconButton(symbol: "arrow.clockwise", help: "Restart") {
-                                Task { await store.performAction("restart", machine: machine, target: target) }
-                            }
-                            ActionIconButton(symbol: "stop.fill", help: "Stop", tint: .red) {
-                                Task { await store.performAction("stop", machine: machine, target: target) }
-                            }
-                        } else if target.canStart {
-                            ActionIconButton(symbol: "play.fill", help: "Start", tint: .green) {
-                                Task { await store.performAction("start", machine: machine, target: target) }
-                            }
-                        }
-
-                        ActionIconButton(symbol: "text.alignleft", help: "Live logs") {
-                            LogWindowManager.shared.openLogs(
-                                machine: machine,
-                                localMachineName: store.localMachineName,
-                                target: target,
-                                client: store.client
-                            ) {
-                                await store.refresh()
-                            }
-                        }
+                        TargetServerButtons(machine: machine, target: target, store: store)
                     }
                 }
             }
 
-            if target.primaryUrl != nil || portLabel != nil {
-                HStack(spacing: 6) {
-                    if let primaryUrl = target.primaryUrl {
-                        ClickableURLView(
-                            urlString: primaryUrl,
-                            isRunning: target.running,
-                            fontSize: 11,
-                            onOpen: { store.openURL(primaryUrl) },
-                            onCopy: { store.copyText(primaryUrl, label: "Copied") }
-                        )
-                    }
-                    Spacer(minLength: 8)
-                    if let portLabel {
-                        Text(portLabel)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(target.running ? Color.primary.opacity(0.70) : Color.secondary)
-                    }
-                }
-                .padding(.leading, 26)
-            }
+            TargetURLRow(target: target, store: store)
 
             if store.renameEditor?.key == renameKey {
                 InlineRenameBar(machine: machine, store: store)
             }
+        }
+    }
+}
+
+private extension ServerTarget {
+    var portLabel: String? {
+        if !ports.isEmpty {
+            return ":\(ports.map(String.init).joined(separator: ","))"
+        }
+        if let port = configuredPort {
+            return ":\(String(port))"
+        }
+        return nil
+    }
+}
+
+/// Restart and stop or start, then logs, for a project or one of its worktrees.
+private struct TargetServerButtons: View {
+    let machine: MachineConfig
+    let target: ServerTarget
+    @ObservedObject var store: ManagerStore
+    var isWorktree = false
+
+    var body: some View {
+        if target.running {
+            ActionIconButton(symbol: "arrow.clockwise", help: isWorktree ? "Restart worktree" : "Restart") {
+                Task { await store.performAction("restart", machine: machine, target: target) }
+            }
+            ActionIconButton(symbol: "stop.fill", help: isWorktree ? "Stop worktree" : "Stop", tint: .red) {
+                Task { await store.performAction("stop", machine: machine, target: target) }
+            }
+        } else if target.canStart {
+            ActionIconButton(symbol: "play.fill", help: isWorktree ? "Start worktree" : "Start", tint: .green) {
+                Task { await store.performAction("start", machine: machine, target: target) }
+            }
+        }
+        ActionIconButton(symbol: "text.alignleft", help: isWorktree ? "Worktree logs" : "Live logs") {
+            LogWindowManager.shared.openLogs(
+                machine: machine,
+                localMachineName: store.localMachineName,
+                target: target,
+                client: store.client
+            ) {
+                await store.refresh()
+            }
+        }
+    }
+}
+
+private struct TargetURLRow: View {
+    let target: ServerTarget
+    @ObservedObject var store: ManagerStore
+    var isWorktree = false
+
+    var body: some View {
+        if target.primaryUrl != nil || target.portLabel != nil {
+            HStack(spacing: 6) {
+                if let url = target.primaryUrl {
+                    ClickableURLView(
+                        urlString: url,
+                        isRunning: target.running,
+                        fontSize: isWorktree ? 10.5 : 11,
+                        onOpen: { store.openURL(url) },
+                        onCopy: { store.copyText(url, label: "Copied") }
+                    )
+                }
+                Spacer(minLength: 8)
+                if let portLabel = target.portLabel {
+                    Text(portLabel)
+                        .font(.system(size: isWorktree ? 10 : 10.5, design: .monospaced))
+                        .foregroundStyle(target.running ? Color.primary.opacity(0.70) : Color.secondary)
+                }
+            }
+            .padding(.leading, isWorktree ? 16 : 26)
         }
     }
 }
@@ -876,16 +898,6 @@ private struct NestedWorktreeRow: View {
 
     private var renameKey: String {
         "worktree::\(machine.name)::\(worktree.path)"
-    }
-
-    private var portLabel: String? {
-        if !worktree.ports.isEmpty {
-            return ":\(worktree.ports.map(String.init).joined(separator: ","))"
-        }
-        if let port = worktree.configuredPort {
-            return ":\(String(port))"
-        }
-        return nil
     }
 
     var body: some View {
@@ -915,60 +927,18 @@ private struct NestedWorktreeRow: View {
                                     key: renameKey,
                                     oldName: activePortAlias,
                                     port: port,
-                                    projectName: nil,
                                     projectPath: worktree.path,
-                                    allowPortEdit: false,
                                     syncAllMachines: false
                                 )
                             }
                         }
 
-                        if worktree.running {
-                            ActionIconButton(symbol: "arrow.clockwise", help: "Restart worktree") {
-                                Task { await store.performAction("restart", machine: machine, target: worktree) }
-                            }
-                            ActionIconButton(symbol: "stop.fill", help: "Stop worktree", tint: .red) {
-                                Task { await store.performAction("stop", machine: machine, target: worktree) }
-                            }
-                        } else if worktree.canStart {
-                            ActionIconButton(symbol: "play.fill", help: "Start worktree", tint: .green) {
-                                Task { await store.performAction("start", machine: machine, target: worktree) }
-                            }
-                        }
-                        ActionIconButton(symbol: "text.alignleft", help: "Worktree logs") {
-                            LogWindowManager.shared.openLogs(
-                                machine: machine,
-                                localMachineName: store.localMachineName,
-                                target: worktree,
-                                client: store.client
-                            ) {
-                                await store.refresh()
-                            }
-                        }
+                        TargetServerButtons(machine: machine, target: worktree, store: store, isWorktree: true)
                     }
                 }
             }
 
-            if worktree.primaryUrl != nil || portLabel != nil {
-                HStack(spacing: 6) {
-                    if let url = worktree.primaryUrl {
-                        ClickableURLView(
-                            urlString: url,
-                            isRunning: worktree.running,
-                            fontSize: 10.5,
-                            onOpen: { store.openURL(url) },
-                            onCopy: { store.copyText(url, label: "Copied") }
-                        )
-                    }
-                    Spacer(minLength: 8)
-                    if let portLabel {
-                        Text(portLabel)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(worktree.running ? Color.primary.opacity(0.70) : Color.secondary)
-                    }
-                }
-                .padding(.leading, 16)
-            }
+            TargetURLRow(target: worktree, store: store, isWorktree: true)
 
             if store.renameEditor?.key == renameKey {
                 InlineRenameBar(machine: machine, store: store)
@@ -1022,8 +992,6 @@ private struct UnattachedPortRow: View {
                         key: renameKey,
                         oldName: portInfo.aliases?.first,
                         port: portInfo.port,
-                        projectName: nil,
-                        allowPortEdit: false,
                         syncAllMachines: false
                     )
                 }

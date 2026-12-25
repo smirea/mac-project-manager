@@ -86,12 +86,7 @@ final class ManagerStore: ObservableObject {
     }
 
     var totalRunningCount: Int {
-        snapshots.reduce(0) { sum, snap in
-            guard let projects = snap.state?.projects else { return sum }
-            return sum + projects.reduce(0) { acc, proj in
-                acc + (proj.running ? 1 : 0) + proj.worktrees.filter(\.running).count
-            }
-        }
+        snapshots.reduce(0) { $0 + runningCount(for: $1.config.name) }
     }
 
     func runningCount(for machineName: String) -> Int {

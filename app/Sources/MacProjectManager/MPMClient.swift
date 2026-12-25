@@ -178,6 +178,40 @@ actor MPMClient {
         }
     }
 
+    /// One authorized request whose response only matters when it fails.
+    private func send(
+        _ method: String,
+        _ path: String,
+        machine: MachineConfig,
+        localMachineName: String,
+        body: (any Encodable)? = nil,
+        timeout: TimeInterval = 10,
+        failure: String
+    ) async throws {
+        let token = try loadToken()
+        let base = try baseURL(for: machine, localMachineName: localMachineName)
+        guard let url = URL(string: "\(base)\(path)") else {
+            throw MPMClientError.invalidURL("\(base)\(path)")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = timeout
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw MPMClientError.serverError(parseErrorMessage(from: data) ?? failure)
+        }
+    }
+
+    private func aliasPath(_ name: String) -> String {
+        "/api/aliases/\(name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name)"
+    }
+
     func postProjectAction(
         machine: MachineConfig,
         localMachineName: String,
@@ -185,28 +219,12 @@ actor MPMClient {
         path: String,
         command: String? = nil
     ) async throws {
-        let token = try loadToken()
-        let base = try baseURL(for: machine, localMachineName: localMachineName)
-        guard let url = URL(string: "\(base)/api/projects/\(action)") else {
-            throw MPMClientError.invalidURL("\(base)/api/projects/\(action)")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 15
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
         var payload: [String: String] = ["path": path]
         if let command, !command.isEmpty {
             payload["command"] = command
         }
-        request.httpBody = try JSONEncoder().encode(payload)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let msg = parseErrorMessage(from: data) ?? "Action failed"
-            throw MPMClientError.serverError(msg)
-        }
+        try await send("POST", "/api/projects/\(action)", machine: machine, localMachineName: localMachineName,
+                       body: payload, timeout: 15, failure: "Action failed")
     }
 
     func setAlias(
@@ -215,24 +233,8 @@ actor MPMClient {
         name: String,
         port: Int
     ) async throws {
-        let token = try loadToken()
-        let base = try baseURL(for: machine, localMachineName: localMachineName)
-        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        guard let url = URL(string: "\(base)/api/aliases/\(encoded)") else {
-            throw MPMClientError.invalidURL("\(base)/api/aliases/\(encoded)")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "PUT"
-        request.timeoutInterval = 10
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["port": port])
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let msg = parseErrorMessage(from: data) ?? "Failed to save alias"
-            throw MPMClientError.serverError(msg)
-        }
+        try await send("PUT", aliasPath(name), machine: machine, localMachineName: localMachineName,
+                       body: ["port": port], failure: "Failed to save alias")
     }
 
     func renameAlias(
@@ -244,17 +246,6 @@ actor MPMClient {
         projectName: String? = nil,
         projectPath: String? = nil
     ) async throws {
-        let token = try loadToken()
-        let base = try baseURL(for: machine, localMachineName: localMachineName)
-        guard let url = URL(string: "\(base)/api/aliases/rename") else {
-            throw MPMClientError.invalidURL("\(base)/api/aliases/rename")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 10
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-
         struct RenamePayload: Encodable {
             let oldName: String?
             let newName: String
@@ -262,21 +253,15 @@ actor MPMClient {
             let projectName: String?
             let projectPath: String?
         }
-        request.httpBody = try JSONEncoder().encode(
-            RenamePayload(
-                oldName: oldName,
-                newName: newName,
-                port: port,
-                projectName: projectName,
-                projectPath: projectPath
-            )
+        let payload = RenamePayload(
+            oldName: oldName,
+            newName: newName,
+            port: port,
+            projectName: projectName,
+            projectPath: projectPath
         )
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let msg = parseErrorMessage(from: data) ?? "Failed to rename alias"
-            throw MPMClientError.serverError(msg)
-        }
+        try await send("POST", "/api/aliases/rename", machine: machine, localMachineName: localMachineName,
+                       body: payload, failure: "Failed to rename alias")
     }
 
     func removeAlias(
@@ -284,22 +269,8 @@ actor MPMClient {
         localMachineName: String,
         name: String
     ) async throws {
-        let token = try loadToken()
-        let base = try baseURL(for: machine, localMachineName: localMachineName)
-        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
-        guard let url = URL(string: "\(base)/api/aliases/\(encoded)") else {
-            throw MPMClientError.invalidURL("\(base)/api/aliases/\(encoded)")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.timeoutInterval = 10
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let msg = parseErrorMessage(from: data) ?? "Failed to remove alias"
-            throw MPMClientError.serverError(msg)
-        }
+        try await send("DELETE", aliasPath(name), machine: machine, localMachineName: localMachineName,
+                       failure: "Failed to remove alias")
     }
 
     func setAutoStopIdle(
@@ -307,23 +278,8 @@ actor MPMClient {
         localMachineName: String,
         autoStopIdle: AutoStopIdle
     ) async throws {
-        let token = try loadToken()
-        let base = try baseURL(for: machine, localMachineName: localMachineName)
-        guard let url = URL(string: "\(base)/api/settings") else {
-            throw MPMClientError.invalidURL("\(base)/api/settings")
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "PUT"
-        request.timeoutInterval = 10
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["autoStopIdle": autoStopIdle.rawValue])
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            let msg = parseErrorMessage(from: data) ?? "Failed to update auto-stop setting"
-            throw MPMClientError.serverError(msg)
-        }
+        try await send("PUT", "/api/settings", machine: machine, localMachineName: localMachineName,
+                       body: ["autoStopIdle": autoStopIdle.rawValue], failure: "Failed to update auto-stop setting")
     }
 
     func streamLogs(
